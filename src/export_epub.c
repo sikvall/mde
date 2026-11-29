@@ -403,11 +403,17 @@ static const char *bundle_image_file(EpubBookContext *ctx, const char *doc_base_
     EpubBundledImage *img = &ctx->images[idx];
     memset(img, 0, sizeof(*img));
 
-    snprintf(img->id, sizeof(img->id), is_cover ? "cover-img" : "img_%03zu", idx + 1);
+    char img_id[sizeof(img->id)];
+    if (is_cover) {
+        snprintf(img_id, sizeof(img_id), "cover-img");
+    } else {
+        snprintf(img_id, sizeof(img_id), "img_%03zu", idx + 1);
+    }
+    set_str(img->id, sizeof(img->id), img_id);
     const char *slash = strrchr(abs_img, '/');
     const char *base = slash ? slash + 1 : abs_img;
     const char *ext = strrchr(base, '.');
-    snprintf(img->filename, sizeof(img->filename), "images/%s%s", img->id, ext ? ext : ".png");
+    snprintf(img->filename, sizeof(img->filename), "images/%s%s", img_id, ext ? ext : ".png");
     snprintf(img->disk_path, sizeof(img->disk_path), "%s", abs_img);
     snprintf(img->media_type, sizeof(img->media_type), "%s", get_image_media_type(abs_img));
     img->is_cover = is_cover;
@@ -677,10 +683,12 @@ static void process_doc_lines(EpubBookContext *ctx, const ExportDocList *docs, s
 
             if (cur_ch->footnote_count < EPUB_MAX_FOOTNOTES) {
                 EpubFootnote *fn = &cur_ch->footnotes[cur_ch->footnote_count++];
-                if (id_len >= sizeof(fn->label)) id_len = sizeof(fn->label) - 1;
-                memcpy(fn->label, raw_fn, id_len);
-                fn->label[id_len] = '\0';
-                snprintf(fn->id, sizeof(fn->id), "%s", fn->label);
+                size_t label_len = id_len < sizeof(fn->label) ? id_len : sizeof(fn->label) - 1;
+                if (label_len > 0) memcpy(fn->label, raw_fn, label_len);
+                fn->label[label_len] = '\0';
+                size_t fn_id_len = id_len < sizeof(fn->id) ? id_len : sizeof(fn->id) - 1;
+                if (fn_id_len > 0) memcpy(fn->id, raw_fn, fn_id_len);
+                fn->id[fn_id_len] = '\0';
 
                 EpubStrBuf tmp;
                 strbuf_init(&tmp);
