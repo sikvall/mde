@@ -1744,114 +1744,614 @@ void editor_wrap_format(Editor *ed, const char *marker) {
     ed->rendered_dirty = true;
 }
 
-/**
- * @brief Inspect a line to determine if it can participate in paragraph reflow and extract its prefix.
- */
-static bool is_reflowable_line(const char *line, size_t len, bool in_code_block,
-                               char *out_prefix, size_t prefix_cap, size_t *out_content_start) {
-    if (in_code_block || !line || len == 0) return false;
+typedef enum {
+    RFL_NON_REFLOWABLE = 0,
+    RFL_PARAGRAPH,
+    RFL_LIST_ITEM,
+    RFL_FOOTNOTE_DEF,
+    RFL_TABLE_ROW
+} ReflowLineKind;
 
-    size_t indent = 0;
-    while (indent < len && (line[indent] == ' ' || line[indent] == '\t')) indent++;
-    if (indent >= len) return false; // Whitespace-only line
+typedef struct {
+    ReflowLineKind kind;
+    size_t bq_depth;        /**< Number of leading '>' blockquote markers */
+    size_t bq_lead_len;     /**< Leading whitespace bytes before first '>' */
+    size_t bq_end;          /**< Byte offset immediately after blockquote prefix */
+    size_t content_start;   /**< Byte offset where reflowable content begins */
+    char bq_prefix[128];    /**< Normalized blockquote prefix (e.g. "> ", "> > ") */
+    char first_prefix[128]; /**< Prefix for the first line of the reflowed block */
+    char cont_prefix[128];  /**< Prefix for wrapped continuation lines */
+} ReflowLineInfo;
 
-    // Do not reflow headings, fences, hrules, tables, or list items
-    if (line[indent] == '#' || line[indent] == '|') return false;
-    if (indent + 3 <= len &&
-        ((line[indent] == '`' && line[indent + 1] == '`' && line[indent + 2] == '`') ||
-         (line[indent] == '~' && line[indent + 1] == '~' && line[indent + 2] == '~'))) {
-        return false;
+/** @brief Return true if c is horizontal whitespace or stray CR treated as breakable space. */
+static bool is_reflow_ws(char c) {
+    return (c == ' ' || c == '\t' || c == '\r');
+}
+
+/** @brief Detect YAML front matter at the top of the document (lines 0..*out_end_row). */
+static bool find_front_matter_end(const Buffer *buf, size_t *out_end_row) {
+    if (!buf || buffer_line_count(buf) < 2) return false;
+    const char *l0 = buffer_line(buf, 0);
+    size_t len0 = buffer_line_len(buf, 0);
+    size_t s0 = 0;
+    while (s0 < len0 && is_reflow_ws(l0[s0])) s0++;
+    size_t e0 = len0;
+    while (e0 > s0 && is_reflow_ws(l0[e0 - 1])) e0--;
+    if (e0 - s0 != 3 || memcmp(l0 + s0, "---", 3) != 0) return false;
+
+    size_t total = buffer_line_count(buf);
+    for (size_t r = 1; r < total; ++r) {
+        const char *l = buffer_line(buf, r);
+        size_t len = buffer_line_len(buf, r);
+        size_t s = 0;
+        while (s < len && is_reflow_ws(l[s])) s++;
+        size_t e = len;
+        while (e > s && is_reflow_ws(l[e - 1])) e--;
+        if (e - s == 3 &&
+            (memcmp(l + s, "---", 3) == 0 || memcmp(l + s, "...", 3) == 0)) {
+            if (out_end_row) *out_end_row = r;
+            return true;
+        }
     }
-    if (md_is_hrule(line, len)) return false;
-    if (md_detect_list(line, len, NULL, NULL, 0, NULL, NULL)) return false;
+    return false;
+}
 
-    size_t prefix_end = indent;
-    if (line[indent] == '>') {
-        size_t bq = indent;
-        while (bq < len && (line[bq] == '>' || line[bq] == ' ')) bq++;
-        if (bq >= len) return false; // Empty blockquote line separates paragraphs
-        prefix_end = bq;
+/** @brief Return true if a trimmed line slice is a Setext H1 underline (three or more '='). */
+static bool is_setext_underline(const char *s, size_t len) {
+    size_t count = 0;
+    for (size_t i = 0; i < len; ++i) {
+        if (s[i] == '=') {
+            count++;
+        } else if (!is_reflow_ws(s[i])) {
+            return false;
+        }
     }
+    return count >= 3;
+}
 
-    if (out_prefix && prefix_cap > 0) {
-        size_t copy_len = prefix_end < prefix_cap - 1 ? prefix_end : prefix_cap - 1;
-        memcpy(out_prefix, line, copy_len);
-        out_prefix[copy_len] = '\0';
-    }
-    if (out_content_start) *out_content_start = prefix_end;
+/** @brief Return true if rest begins with a Markdown footnote definition (`[^label]:`). */
+static bool parse_footnote_def_prefix(const char *rest, size_t rest_len, size_t *out_prefix_len) {
+    if (rest_len < 4 || rest[0] != '[' || rest[1] != '^') return false;
+    size_t cb = 2;
+    while (cb < rest_len && rest[cb] != ']' && rest[cb] != '\r') cb++;
+    if (cb <= 2 || cb + 1 >= rest_len || rest[cb] != ']' || rest[cb + 1] != ':') return false;
+
+    size_t def_end = cb + 2;
+    while (def_end < rest_len && (rest[def_end] == ' ' || rest[def_end] == '\t')) def_end++;
+    if (out_prefix_len) *out_prefix_len = def_end;
     return true;
 }
 
-/** @brief Reflow the contiguous Markdown paragraph around cursor_row to ed->wrap_col. */
-bool editor_reflow_paragraph(Editor *ed) {
-    if (!ed) return false;
-    editor_touch_key(ed);
+/** @brief Return true if rest is a Markdown link reference definition (`[ref]: url`). */
+static bool is_link_ref_def(const char *rest, size_t rest_len) {
+    if (rest_len < 4 || rest[0] != '[' || rest[1] == '^') return false;
+    size_t cb = 1;
+    while (cb < rest_len && rest[cb] != ']' && rest[cb] != '[' && rest[cb] != '\r') cb++;
+    return (cb > 1 && cb + 1 < rest_len && rest[cb] == ']' && rest[cb + 1] == ':');
+}
 
-    size_t total = buffer_line_count(&ed->buffer);
-    if (ed->cursor_row >= total) return false;
+/** @brief Safely append bytes into a fixed-size prefix buffer. */
+static void prefix_append(char *dst, size_t cap, size_t *io_len, const char *src, size_t n) {
+    if (!dst || !io_len || cap == 0 || *io_len + 1 >= cap) return;
+    size_t avail = cap - 1 - *io_len;
+    size_t copy = n < avail ? n : avail;
+    if (copy > 0) {
+        memcpy(dst + *io_len, src, copy);
+        *io_len += copy;
+    }
+    dst[*io_len] = '\0';
+}
 
-    // Determine fenced code-block state up to cursor_row
-    bool in_code = false;
-    char lang[32] = {0};
-    for (size_t r = 0; r < ed->cursor_row; ++r) {
-        MdParsedLine tmp;
-        md_parse_line(buffer_line(&ed->buffer, r), buffer_line_len(&ed->buffer, r),
-                      &in_code, lang, sizeof(lang), &tmp);
-        md_parsed_line_free(&tmp);
+/** @brief Safely append count spaces into a fixed-size prefix buffer. */
+static void prefix_append_spaces(char *dst, size_t cap, size_t *io_len, size_t count) {
+    if (!dst || !io_len || cap == 0 || *io_len + 1 >= cap) return;
+    size_t avail = cap - 1 - *io_len;
+    size_t n = count < avail ? count : avail;
+    if (n > 0) {
+        memset(dst + *io_len, ' ', n);
+        *io_len += n;
+    }
+    dst[*io_len] = '\0';
+}
+
+/** @brief Return true if two classified lines share the same blockquote nesting context. */
+static bool same_bq_context(const ReflowLineInfo *a, const ReflowLineInfo *b) {
+    if (a->bq_depth != b->bq_depth) return false;
+    if (a->bq_depth == 0) return true;
+    return (a->bq_lead_len == b->bq_lead_len &&
+            memcmp(a->bq_prefix, b->bq_prefix, a->bq_lead_len) == 0);
+}
+
+/**
+ * @brief Classify a Markdown line for reflow and extract its blockquote, first-line,
+ *        and continuation prefixes.
+ */
+static void classify_reflow_line(const char *line, size_t len, bool in_code_block,
+                                 bool in_front_matter, ReflowLineInfo *info) {
+    memset(info, 0, sizeof(*info));
+    info->kind = RFL_NON_REFLOWABLE;
+    if (in_code_block || in_front_matter || !line || len == 0) return;
+
+    // Ignore trailing CR characters when classifying structure
+    size_t eff_len = len;
+    while (eff_len > 0 && line[eff_len - 1] == '\r') eff_len--;
+    if (eff_len == 0) return;
+
+    size_t lead = 0;
+    while (lead < eff_len && is_reflow_ws(line[lead])) lead++;
+    if (lead >= eff_len) return; // Whitespace-only line
+
+    // Peel optional Markdown blockquote prefix (each '>' consumes at most one following space)
+    size_t bq_end = 0;
+    size_t bq_depth = 0;
+    if (line[lead] == '>') {
+        size_t p = lead;
+        while (p < eff_len) {
+            size_t sp = p;
+            while (sp < eff_len && line[sp] == ' ') sp++;
+            if (sp < eff_len && line[sp] == '>') {
+                bq_depth++;
+                p = sp + 1;
+                if (p < eff_len && line[p] == ' ') p++;
+            } else {
+                break;
+            }
+        }
+        bq_end = p;
+        info->bq_depth = bq_depth;
+        info->bq_lead_len = lead;
+        info->bq_end = bq_end;
+
+        size_t bplen = 0;
+        prefix_append(info->bq_prefix, sizeof(info->bq_prefix), &bplen, line, bq_end);
+        if (bplen > 0 && info->bq_prefix[bplen - 1] != ' ') {
+            prefix_append_spaces(info->bq_prefix, sizeof(info->bq_prefix), &bplen, 1);
+        }
     }
 
-    char prefix[128] = {0};
-    size_t cur_content = 0;
-    if (!is_reflowable_line(buffer_line(&ed->buffer, ed->cursor_row),
-                            buffer_line_len(&ed->buffer, ed->cursor_row),
-                            in_code, prefix, sizeof(prefix), &cur_content)) {
-        editor_set_status(ed, "Cannot reflow this block");
+    const char *inner = line + bq_end;
+    size_t inner_len = eff_len - bq_end;
+
+    size_t inner_indent = 0;
+    while (inner_indent < inner_len && is_reflow_ws(inner[inner_indent])) inner_indent++;
+    if (inner_indent >= inner_len) return; // Empty or empty blockquote line
+
+    const char *rest = inner + inner_indent;
+    size_t rest_len = inner_len - inner_indent;
+
+    // ATX headings (# through ######)
+    if (rest[0] == '#') {
+        size_t h = 0;
+        while (h < rest_len && rest[h] == '#') h++;
+        if (h >= 1 && h <= 6 && (h == rest_len || is_reflow_ws(rest[h]))) {
+            return;
+        }
+    }
+
+    // Fenced code delimiters (``` or ~~~)
+    if (rest_len >= 3 &&
+        ((rest[0] == '`' && rest[1] == '`' && rest[2] == '`') ||
+         (rest[0] == '~' && rest[1] == '~' && rest[2] == '~'))) {
+        return;
+    }
+
+    // Horizontal rules (---, ***, ___) and Setext underlines (===)
+    if (md_is_hrule(inner, inner_len) || is_setext_underline(rest, rest_len)) {
+        return;
+    }
+
+    size_t bq_pref_len = strlen(info->bq_prefix);
+
+    // Markdown pipe table row
+    if (rest[0] == '|') {
+        info->kind = RFL_TABLE_ROW;
+        info->content_start = bq_end + inner_indent;
+        size_t fl = 0, cl = 0;
+        prefix_append(info->first_prefix, sizeof(info->first_prefix), &fl, info->bq_prefix, bq_pref_len);
+        prefix_append(info->first_prefix, sizeof(info->first_prefix), &fl, inner, inner_indent);
+        prefix_append(info->cont_prefix, sizeof(info->cont_prefix), &cl, info->first_prefix, fl);
+        return;
+    }
+
+    // Footnote definition ([^label]: ...)
+    size_t fn_pref_len = 0;
+    if (parse_footnote_def_prefix(rest, rest_len, &fn_pref_len)) {
+        info->kind = RFL_FOOTNOTE_DEF;
+        info->content_start = bq_end + inner_indent + fn_pref_len;
+
+        size_t fl = 0;
+        prefix_append(info->first_prefix, sizeof(info->first_prefix), &fl, info->bq_prefix, bq_pref_len);
+        prefix_append(info->first_prefix, sizeof(info->first_prefix), &fl, inner, inner_indent);
+        prefix_append(info->first_prefix, sizeof(info->first_prefix), &fl, rest, fn_pref_len);
+        if (fl > 0 && info->first_prefix[fl - 1] != ' ' && info->first_prefix[fl - 1] != '\t') {
+            prefix_append_spaces(info->first_prefix, sizeof(info->first_prefix), &fl, 1);
+        }
+
+        size_t cl = 0;
+        prefix_append(info->cont_prefix, sizeof(info->cont_prefix), &cl, info->bq_prefix, bq_pref_len);
+        prefix_append(info->cont_prefix, sizeof(info->cont_prefix), &cl, inner, inner_indent);
+        prefix_append_spaces(info->cont_prefix, sizeof(info->cont_prefix), &cl, 4);
+        return;
+    }
+
+    // Link reference definitions ([ref]: url) must not merge with paragraphs
+    if (is_link_ref_def(rest, rest_len)) {
+        return;
+    }
+
+    // Unordered, ordered, or task list item
+    size_t list_pref_len = 0;
+    if (md_detect_list(inner, inner_len, &list_pref_len, NULL, 0, NULL, NULL)) {
+        info->kind = RFL_LIST_ITEM;
+        info->content_start = bq_end + list_pref_len;
+
+        size_t fl = 0;
+        prefix_append(info->first_prefix, sizeof(info->first_prefix), &fl, info->bq_prefix, bq_pref_len);
+        prefix_append(info->first_prefix, sizeof(info->first_prefix), &fl, inner, list_pref_len);
+        bool added_space = false;
+        if (fl > 0 && info->first_prefix[fl - 1] != ' ' && info->first_prefix[fl - 1] != '\t') {
+            prefix_append_spaces(info->first_prefix, sizeof(info->first_prefix), &fl, 1);
+            added_space = true;
+        }
+
+        int marker_vcol = utf8_visual_width(inner + inner_indent, list_pref_len - inner_indent);
+        if (marker_vcol < 0) marker_vcol = 0;
+        if (added_space) marker_vcol += 1;
+
+        size_t cl = 0;
+        prefix_append(info->cont_prefix, sizeof(info->cont_prefix), &cl, info->bq_prefix, bq_pref_len);
+        prefix_append(info->cont_prefix, sizeof(info->cont_prefix), &cl, inner, inner_indent);
+        prefix_append_spaces(info->cont_prefix, sizeof(info->cont_prefix), &cl, (size_t)marker_vcol);
+        return;
+    }
+
+    // Regular or blockquote paragraph line
+    info->kind = RFL_PARAGRAPH;
+    info->content_start = bq_end + inner_indent;
+    size_t fl = 0, cl = 0;
+    prefix_append(info->first_prefix, sizeof(info->first_prefix), &fl, info->bq_prefix, bq_pref_len);
+    prefix_append(info->first_prefix, sizeof(info->first_prefix), &fl, inner, inner_indent);
+    prefix_append(info->cont_prefix, sizeof(info->cont_prefix), &cl, info->first_prefix, fl);
+}
+
+/** @brief Replace buffer rows [start_row..end_row] with out_lines if anything changed. */
+static void apply_reflow_lines(Editor *ed, size_t start_row, size_t end_row,
+                               char **out_lines, size_t out_count,
+                               uint64_t *io_group, bool *out_changed) {
+    size_t old_count = end_row - start_row + 1;
+    bool identical = (out_count == old_count);
+    if (identical) {
+        for (size_t i = 0; i < out_count; ++i) {
+            const char *existing = buffer_line(&ed->buffer, start_row + i);
+            size_t elen = buffer_line_len(&ed->buffer, start_row + i);
+            size_t nlen = strlen(out_lines[i]);
+            if (elen != nlen || (elen > 0 && memcmp(existing, out_lines[i], elen) != 0)) {
+                identical = false;
+                break;
+            }
+        }
+    }
+
+    if (identical) {
+        if (out_changed) *out_changed = false;
+        return;
+    }
+
+    if (*io_group == 0) {
+        *io_group = buffer_next_group(&ed->buffer);
+    }
+    uint64_t group = *io_group;
+
+    for (size_t r = end_row; r > start_row; --r) {
+        size_t rlen = buffer_line_len(&ed->buffer, r);
+        if (rlen > 0) buffer_delete_range(&ed->buffer, r, 0, rlen, group);
+        buffer_join_lines(&ed->buffer, r - 1, group);
+    }
+
+    buffer_replace_line(&ed->buffer, start_row, out_lines[0], strlen(out_lines[0]), group);
+    for (size_t i = 1; i < out_count; ++i) {
+        size_t prev_row = start_row + i - 1;
+        buffer_split_line(&ed->buffer, prev_row, buffer_line_len(&ed->buffer, prev_row), group);
+        buffer_insert_string(&ed->buffer, start_row + i, 0, out_lines[i], strlen(out_lines[i]), group);
+    }
+
+    if (out_changed) *out_changed = true;
+}
+
+/** @brief Check whether a pipe at s[pos] is preceded by an odd number of backslashes. */
+static bool is_escaped_char(const char *s, size_t pos) {
+    size_t bs = 0;
+    while (pos > 0 && s[pos - 1] == '\\') {
+        bs++;
+        pos--;
+    }
+    return (bs % 2) == 1;
+}
+
+/** @brief Check whether a trimmed table cell is a valid Markdown alignment separator (`---`, `:---:`, etc.). */
+static bool is_table_sep_cell(const char *cell, bool *out_left_colon, bool *out_right_colon) {
+    size_t len = strlen(cell);
+    if (len == 0) return false;
+    size_t i = 0;
+    bool lc = false, rc = false;
+    if (cell[i] == ':') { lc = true; i++; }
+    size_t end = len;
+    if (end > i && cell[end - 1] == ':') { rc = true; end--; }
+    if (end <= i) return false;
+    for (size_t k = i; k < end; ++k) {
+        if (cell[k] != '-') return false;
+    }
+    if (out_left_colon) *out_left_colon = lc;
+    if (out_right_colon) *out_right_colon = rc;
+    return true;
+}
+
+/** @brief Parse a single Markdown pipe table row into trimmed, CR-free cell strings. */
+static bool parse_table_cells(const char *line, size_t len, size_t content_start,
+                              char ***out_cells, size_t *out_count) {
+    *out_cells = NULL;
+    *out_count = 0;
+    if (content_start >= len) return false;
+
+    size_t s = content_start;
+    size_t e = len;
+    while (e > s && is_reflow_ws(line[e - 1])) e--;
+    if (s < e && line[s] == '|') s++;
+    if (e > s && line[e - 1] == '|' && !is_escaped_char(line, e - 1)) e--;
+
+    size_t cap = 8, count = 0;
+    char **cells = (char **)malloc(cap * sizeof(char *));
+    if (!cells) return false;
+
+    size_t pos = s;
+    while (pos <= e) {
+        size_t cstart = pos;
+        while (pos < e && !(line[pos] == '|' && !is_escaped_char(line, pos))) pos++;
+        size_t cend = pos;
+
+        while (cstart < cend && is_reflow_ws(line[cstart])) cstart++;
+        while (cend > cstart && is_reflow_ws(line[cend - 1])) cend--;
+
+        // Copy cell while removing any embedded '\r'
+        size_t raw_clen = cend - cstart;
+        char *cell = (char *)malloc(raw_clen + 1);
+        if (!cell) {
+            for (size_t i = 0; i < count; ++i) free(cells[i]);
+            free(cells);
+            return false;
+        }
+        size_t w = 0;
+        for (size_t k = cstart; k < cend; ++k) {
+            if (line[k] != '\r') cell[w++] = line[k];
+        }
+        cell[w] = '\0';
+
+        if (count >= cap) {
+            cap *= 2;
+            char **nc = (char **)realloc(cells, cap * sizeof(char *));
+            if (!nc) {
+                free(cell);
+                for (size_t i = 0; i < count; ++i) free(cells[i]);
+                free(cells);
+                return false;
+            }
+            cells = nc;
+        }
+        cells[count++] = cell;
+
+        if (pos == e) break;
+        pos++; // Skip '|'
+        if (pos == e) {
+            // Trailing empty cell after final '|'
+            char *empty = (char *)calloc(1, 1);
+            if (!empty) {
+                for (size_t i = 0; i < count; ++i) free(cells[i]);
+                free(cells);
+                return false;
+            }
+            if (count >= cap) {
+                cap *= 2;
+                char **nc = (char **)realloc(cells, cap * sizeof(char *));
+                if (!nc) {
+                    free(empty);
+                    for (size_t i = 0; i < count; ++i) free(cells[i]);
+                    free(cells);
+                    return false;
+                }
+                cells = nc;
+            }
+            cells[count++] = empty;
+            break;
+        }
+    }
+
+    *out_cells = cells;
+    *out_count = count;
+    return count > 0;
+}
+
+/** @brief Reflow (realign columns and separators of) a Markdown pipe table in [start_row..end_row]. */
+static bool reflow_table_range(Editor *ed, size_t start_row, size_t end_row,
+                               const char *prefix, uint64_t *io_group,
+                               size_t *out_new_lines, size_t *out_cols, bool *out_changed) {
+    size_t nrows = end_row - start_row + 1;
+    char ***grid = (char ***)calloc(nrows, sizeof(char **));
+    size_t *row_cols = (size_t *)calloc(nrows, sizeof(size_t));
+    bool *is_sep = (bool *)calloc(nrows, sizeof(bool));
+    if (!grid || !row_cols || !is_sep) {
+        free(grid);
+        free(row_cols);
+        free(is_sep);
         return false;
     }
 
-    // Expand upward while lines share the same prefix and are reflowable
-    size_t start_row = ed->cursor_row;
-    while (start_row > 0) {
-        char pbuf[128] = {0};
-        if (!is_reflowable_line(buffer_line(&ed->buffer, start_row - 1),
-                                buffer_line_len(&ed->buffer, start_row - 1),
-                                false, pbuf, sizeof(pbuf), NULL) ||
-            strcmp(pbuf, prefix) != 0) {
+    size_t max_cols = 0;
+    bool parse_ok = true;
+    for (size_t i = 0; i < nrows; ++i) {
+        const char *l = buffer_line(&ed->buffer, start_row + i);
+        size_t llen = buffer_line_len(&ed->buffer, start_row + i);
+        ReflowLineInfo li;
+        classify_reflow_line(l, llen, false, false, &li);
+        if (!parse_table_cells(l, llen, li.content_start, &grid[i], &row_cols[i])) {
+            parse_ok = false;
             break;
         }
-        start_row--;
-    }
+        if (row_cols[i] > max_cols) max_cols = row_cols[i];
 
-    // Expand downward while lines share the same prefix and are reflowable
-    size_t end_row = ed->cursor_row;
-    while (end_row + 1 < total) {
-        char pbuf[128] = {0};
-        if (!is_reflowable_line(buffer_line(&ed->buffer, end_row + 1),
-                                buffer_line_len(&ed->buffer, end_row + 1),
-                                false, pbuf, sizeof(pbuf), NULL) ||
-            strcmp(pbuf, prefix) != 0) {
-            break;
+        bool sep = (row_cols[i] > 0);
+        for (size_t c = 0; c < row_cols[i]; ++c) {
+            if (!is_table_sep_cell(grid[i][c], NULL, NULL)) {
+                sep = false;
+                break;
+            }
         }
-        end_row++;
+        is_sep[i] = sep;
     }
 
-    // Collect normalized space-separated words from [start_row..end_row]
+    if (!parse_ok || max_cols == 0) {
+        for (size_t i = 0; i < nrows; ++i) {
+            for (size_t c = 0; c < row_cols[i]; ++c) free(grid[i][c]);
+            free(grid[i]);
+        }
+        free(grid);
+        free(row_cols);
+        free(is_sep);
+        return false;
+    }
+
+    size_t *col_w = (size_t *)calloc(max_cols, sizeof(size_t));
+    bool *col_lc = (bool *)calloc(max_cols, sizeof(bool));
+    bool *col_rc = (bool *)calloc(max_cols, sizeof(bool));
+    char **out_lines = (char **)calloc(nrows, sizeof(char *));
+    if (!col_w || !col_lc || !col_rc || !out_lines) {
+        free(col_w); free(col_lc); free(col_rc); free(out_lines);
+        for (size_t i = 0; i < nrows; ++i) {
+            for (size_t c = 0; c < row_cols[i]; ++c) free(grid[i][c]);
+            free(grid[i]);
+        }
+        free(grid); free(row_cols); free(is_sep);
+        return false;
+    }
+
+    for (size_t c = 0; c < max_cols; ++c) col_w[c] = 3;
+
+    bool found_sep = false;
+    for (size_t i = 0; i < nrows; ++i) {
+        if (is_sep[i]) {
+            if (!found_sep) {
+                found_sep = true;
+                for (size_t c = 0; c < row_cols[i]; ++c) {
+                    is_table_sep_cell(grid[i][c], &col_lc[c], &col_rc[c]);
+                }
+            }
+        } else {
+            for (size_t c = 0; c < row_cols[i]; ++c) {
+                int vw = utf8_visual_width(grid[i][c], strlen(grid[i][c]));
+                if (vw > 0 && (size_t)vw > col_w[c]) col_w[c] = (size_t)vw;
+            }
+        }
+    }
+
+    size_t prefix_len = strlen(prefix);
+    bool build_ok = true;
+    for (size_t i = 0; i < nrows; ++i) {
+        // Compute exact byte capacity needed for this formatted row
+        size_t need = prefix_len + 2; // prefix + "|" + NUL
+        for (size_t c = 0; c < max_cols; ++c) {
+            size_t clen = (c < row_cols[i]) ? strlen(grid[i][c]) : 0;
+            need += 1 + (clen > col_w[c] ? clen : col_w[c]) + col_w[c] + 2;
+        }
+        char *row_buf = (char *)malloc(need);
+        if (!row_buf) { build_ok = false; break; }
+
+        size_t p = 0;
+        if (prefix_len > 0) {
+            memcpy(row_buf, prefix, prefix_len);
+            p += prefix_len;
+        }
+        row_buf[p++] = '|';
+
+        for (size_t c = 0; c < max_cols; ++c) {
+            row_buf[p++] = ' ';
+            if (is_sep[i]) {
+                bool lc = col_lc[c];
+                bool rc = col_rc[c];
+                size_t dashes = col_w[c] - (lc ? 1 : 0) - (rc ? 1 : 0);
+                if (lc) row_buf[p++] = ':';
+                if (dashes > 0) {
+                    memset(row_buf + p, '-', dashes);
+                    p += dashes;
+                }
+                if (rc) row_buf[p++] = ':';
+            } else {
+                const char *cell = (c < row_cols[i]) ? grid[i][c] : "";
+                size_t clen = strlen(cell);
+                int cvw = utf8_visual_width(cell, clen);
+                size_t vw = cvw > 0 ? (size_t)cvw : 0;
+                size_t pad = (col_w[c] > vw) ? (col_w[c] - vw) : 0;
+                size_t lpad = 0, rpad = pad;
+                if (col_lc[c] && col_rc[c]) {
+                    lpad = pad / 2;
+                    rpad = pad - lpad;
+                } else if (col_rc[c]) {
+                    lpad = pad;
+                    rpad = 0;
+                }
+                if (lpad > 0) { memset(row_buf + p, ' ', lpad); p += lpad; }
+                if (clen > 0) { memcpy(row_buf + p, cell, clen); p += clen; }
+                if (rpad > 0) { memset(row_buf + p, ' ', rpad); p += rpad; }
+            }
+            row_buf[p++] = ' ';
+            row_buf[p++] = '|';
+        }
+        row_buf[p] = '\0';
+        out_lines[i] = row_buf;
+    }
+
+    if (build_ok) {
+        apply_reflow_lines(ed, start_row, end_row, out_lines, nrows, io_group, out_changed);
+        if (out_new_lines) *out_new_lines = nrows;
+        if (out_cols) *out_cols = max_cols;
+    }
+
+    for (size_t i = 0; i < nrows; ++i) {
+        free(out_lines[i]);
+        for (size_t c = 0; c < row_cols[i]; ++c) free(grid[i][c]);
+        free(grid[i]);
+    }
+    free(out_lines);
+    free(col_w);
+    free(col_lc);
+    free(col_rc);
+    free(grid);
+    free(row_cols);
+    free(is_sep);
+    return build_ok;
+}
+
+/** @brief Reflow or soft-unflow a text block (paragraph, blockquote, list item, or footnote) in [start_row..end_row]. */
+static bool reflow_text_range(Editor *ed, size_t start_row, size_t end_row,
+                              const char *first_prefix, const char *cont_prefix,
+                              bool do_hard_wrap, int limit, uint64_t *io_group,
+                              size_t *out_new_lines, bool *out_changed) {
     size_t raw_cap = 256;
     size_t raw_len = 0;
     char *joined = (char *)malloc(raw_cap);
     if (!joined) return false;
     joined[0] = '\0';
 
-    size_t prefix_len = strlen(prefix);
     for (size_t r = start_row; r <= end_row; ++r) {
         const char *l = buffer_line(&ed->buffer, r);
         size_t llen = buffer_line_len(&ed->buffer, r);
-        size_t pos = prefix_len;
+        ReflowLineInfo li;
+        classify_reflow_line(l, llen, false, false, &li);
+        size_t pos = li.content_start;
+
         while (pos < llen) {
-            while (pos < llen && (l[pos] == ' ' || l[pos] == '\t')) pos++;
+            while (pos < llen && is_reflow_ws(l[pos])) pos++;
             if (pos >= llen) break;
             size_t wstart = pos;
-            while (pos < llen && l[pos] != ' ' && l[pos] != '\t') pos++;
+            while (pos < llen && !is_reflow_ws(l[pos])) pos++;
             size_t wlen = pos - wstart;
             size_t need = raw_len + (raw_len > 0 ? 1 : 0) + wlen + 1;
             if (need > raw_cap) {
@@ -1872,58 +2372,50 @@ bool editor_reflow_paragraph(Editor *ed) {
         return false;
     }
 
-    // In WRAP_MODE_SOFT and WRAP_MODE_OFF: unflow the paragraph into a single continuous line
-    if (ed->wrap_mode == WRAP_MODE_SOFT || ed->wrap_mode == WRAP_MODE_OFF) {
-        size_t unflow_len = prefix_len + raw_len;
+    size_t first_pref_len = strlen(first_prefix);
+    size_t cont_pref_len = strlen(cont_prefix);
+
+    // Soft reflow (unflow): join into a single continuous line, stripping unnecessary line breaks and CR
+    if (!do_hard_wrap) {
+        size_t unflow_len = first_pref_len + raw_len;
         char *unflow_line = (char *)malloc(unflow_len + 1);
         if (!unflow_line) {
             free(joined);
             return false;
         }
-        memcpy(unflow_line, prefix, prefix_len);
-        memcpy(unflow_line + prefix_len, joined, raw_len);
+        if (first_pref_len > 0) memcpy(unflow_line, first_prefix, first_pref_len);
+        memcpy(unflow_line + first_pref_len, joined, raw_len);
         unflow_line[unflow_len] = '\0';
         free(joined);
 
-        size_t old_count = end_row - start_row + 1;
-        uint64_t group = buffer_next_group(&ed->buffer);
-
-        for (size_t r = end_row; r > start_row; --r) {
-            size_t rlen = buffer_line_len(&ed->buffer, r);
-            if (rlen > 0) buffer_delete_range(&ed->buffer, r, 0, rlen, group);
-            buffer_join_lines(&ed->buffer, r - 1, group);
-        }
-
-        buffer_replace_line(&ed->buffer, start_row, unflow_line, unflow_len, group);
+        char *single[1] = { unflow_line };
+        apply_reflow_lines(ed, start_row, end_row, single, 1, io_group, out_changed);
         free(unflow_line);
-
-        ed->cursor_row = start_row;
-        ed->cursor_col = unflow_len;
-        ed->target_visual_col = utf8_byte_to_col(buffer_line(&ed->buffer, ed->cursor_row), ed->cursor_col);
-        ed->mark_active = false;
-        ed->rendered_dirty = true;
-        editor_set_status(ed, "Unflowed paragraph (%zu -> 1 line)", old_count);
+        if (out_new_lines) *out_new_lines = 1;
         return true;
     }
 
-    int limit = ed->wrap_col > 0 ? ed->wrap_col : MDE_WRAP_COL_DEFAULT;
-    int prefix_vcol = utf8_visual_width(prefix, prefix_len);
+    // Hard wrap to configured column limit, using first_prefix on line 0 and cont_prefix on lines 1+
+    int first_pref_vcol = utf8_visual_width(first_prefix, first_pref_len);
+    int cont_pref_vcol = utf8_visual_width(cont_prefix, cont_pref_len);
 
-    // Build wrapped output lines array
     size_t out_cap = 16, out_count = 0;
     char **out_lines = (char **)malloc(out_cap * sizeof(char *));
     if (!out_lines) { free(joined); return false; }
 
     size_t idx = 0;
     while (idx < raw_len) {
-        size_t line_cap = (size_t)limit * 4 + prefix_len + 64;
+        const char *cur_pref = (out_count == 0) ? first_prefix : cont_prefix;
+        size_t cur_pref_len = (out_count == 0) ? first_pref_len : cont_pref_len;
+        int cur_w = (out_count == 0) ? first_pref_vcol : cont_pref_vcol;
+
+        size_t line_cap = (size_t)limit * 4 + cur_pref_len + 64;
         char *buf_line = (char *)malloc(line_cap);
         if (!buf_line) break;
 
-        memcpy(buf_line, prefix, prefix_len);
-        size_t blen = prefix_len;
+        if (cur_pref_len > 0) memcpy(buf_line, cur_pref, cur_pref_len);
+        size_t blen = cur_pref_len;
         buf_line[blen] = '\0';
-        int cur_w = prefix_vcol;
         bool first_word = true;
 
         while (idx < raw_len) {
@@ -1969,33 +2461,303 @@ bool editor_reflow_paragraph(Editor *ed) {
         return false;
     }
 
-    // Replace [start_row..end_row] atomically inside one undo group
-    size_t old_count = end_row - start_row + 1;
-    uint64_t group = buffer_next_group(&ed->buffer);
-
-    for (size_t r = end_row; r > start_row; --r) {
-        size_t rlen = buffer_line_len(&ed->buffer, r);
-        if (rlen > 0) buffer_delete_range(&ed->buffer, r, 0, rlen, group);
-        buffer_join_lines(&ed->buffer, r - 1, group);
-    }
-
-    buffer_replace_line(&ed->buffer, start_row, out_lines[0], strlen(out_lines[0]), group);
-    for (size_t i = 1; i < out_count; ++i) {
-        size_t prev_row = start_row + i - 1;
-        buffer_split_line(&ed->buffer, prev_row, buffer_line_len(&ed->buffer, prev_row), group);
-        buffer_insert_string(&ed->buffer, start_row + i, 0, out_lines[i], strlen(out_lines[i]), group);
-    }
-
+    apply_reflow_lines(ed, start_row, end_row, out_lines, out_count, io_group, out_changed);
     for (size_t i = 0; i < out_count; ++i) free(out_lines[i]);
     free(out_lines);
+    if (out_new_lines) *out_new_lines = out_count;
+    return true;
+}
 
-    ed->cursor_row = start_row + out_count - 1;
+/**
+ * @brief Locate the enclosing reflowable block around target_row, clamped to [min_row..max_row].
+ */
+static bool find_reflow_block(const Buffer *buf, size_t target_row,
+                              size_t min_row, size_t max_row,
+                              bool in_code_at_target, bool has_fm, size_t fm_end_row,
+                              size_t *out_start, size_t *out_end, ReflowLineInfo *out_head) {
+    bool in_fm = (has_fm && target_row <= fm_end_row);
+    ReflowLineInfo cur;
+    classify_reflow_line(buffer_line(buf, target_row), buffer_line_len(buf, target_row),
+                         in_code_at_target, in_fm, &cur);
+    if (cur.kind == RFL_NON_REFLOWABLE) return false;
+
+    size_t start_row = target_row;
+    size_t end_row = target_row;
+    ReflowLineInfo head = cur;
+
+    if (cur.kind == RFL_TABLE_ROW) {
+        while (start_row > min_row) {
+            ReflowLineInfo prev;
+            classify_reflow_line(buffer_line(buf, start_row - 1),
+                                 buffer_line_len(buf, start_row - 1),
+                                 false, has_fm && (start_row - 1 <= fm_end_row), &prev);
+            if (prev.kind != RFL_TABLE_ROW ||
+                !same_bq_context(&cur, &prev) ||
+                strcmp(prev.first_prefix, cur.first_prefix) != 0) {
+                break;
+            }
+            start_row--;
+        }
+        while (end_row < max_row) {
+            ReflowLineInfo next;
+            classify_reflow_line(buffer_line(buf, end_row + 1),
+                                 buffer_line_len(buf, end_row + 1),
+                                 false, has_fm && (end_row + 1 <= fm_end_row), &next);
+            if (next.kind != RFL_TABLE_ROW ||
+                !same_bq_context(&cur, &next) ||
+                strcmp(next.first_prefix, cur.first_prefix) != 0) {
+                break;
+            }
+            end_row++;
+        }
+    } else if (cur.kind == RFL_LIST_ITEM || cur.kind == RFL_FOOTNOTE_DEF) {
+        // List item / footnote def starts on this line and absorbs same-blockquote continuation lines
+        while (end_row < max_row) {
+            ReflowLineInfo next;
+            classify_reflow_line(buffer_line(buf, end_row + 1),
+                                 buffer_line_len(buf, end_row + 1),
+                                 false, has_fm && (end_row + 1 <= fm_end_row), &next);
+            if (next.kind != RFL_PARAGRAPH || !same_bq_context(&cur, &next)) {
+                break;
+            }
+            end_row++;
+        }
+    } else {
+        // RFL_PARAGRAPH: check whether this line is a continuation of a list item or footnote def above
+        bool owned_by_item = false;
+        size_t probe = target_row;
+        while (probe > min_row) {
+            ReflowLineInfo prev;
+            classify_reflow_line(buffer_line(buf, probe - 1),
+                                 buffer_line_len(buf, probe - 1),
+                                 false, has_fm && (probe - 1 <= fm_end_row), &prev);
+            if (!same_bq_context(&cur, &prev)) break;
+            if (prev.kind == RFL_LIST_ITEM || prev.kind == RFL_FOOTNOTE_DEF) {
+                start_row = probe - 1;
+                head = prev;
+                owned_by_item = true;
+                break;
+            }
+            if (prev.kind != RFL_PARAGRAPH) break;
+            probe--;
+        }
+
+        if (owned_by_item) {
+            while (end_row < max_row) {
+                ReflowLineInfo next;
+                classify_reflow_line(buffer_line(buf, end_row + 1),
+                                     buffer_line_len(buf, end_row + 1),
+                                     false, has_fm && (end_row + 1 <= fm_end_row), &next);
+                if (next.kind != RFL_PARAGRAPH || !same_bq_context(&head, &next)) {
+                    break;
+                }
+                end_row++;
+            }
+        } else {
+            // Standalone paragraph (or blockquote paragraph): match exact prefix
+            while (start_row > min_row) {
+                ReflowLineInfo prev;
+                classify_reflow_line(buffer_line(buf, start_row - 1),
+                                     buffer_line_len(buf, start_row - 1),
+                                     false, has_fm && (start_row - 1 <= fm_end_row), &prev);
+                if (prev.kind != RFL_PARAGRAPH ||
+                    strcmp(prev.first_prefix, cur.first_prefix) != 0) {
+                    break;
+                }
+                start_row--;
+            }
+            while (end_row < max_row) {
+                ReflowLineInfo next;
+                classify_reflow_line(buffer_line(buf, end_row + 1),
+                                     buffer_line_len(buf, end_row + 1),
+                                     false, has_fm && (end_row + 1 <= fm_end_row), &next);
+                if (next.kind != RFL_PARAGRAPH ||
+                    strcmp(next.first_prefix, cur.first_prefix) != 0) {
+                    break;
+                }
+                end_row++;
+            }
+        }
+    }
+
+    *out_start = start_row;
+    *out_end = end_row;
+    *out_head = head;
+    return true;
+}
+
+/** @brief Return human-readable block kind label for status messages. */
+static const char *reflow_kind_label(ReflowLineKind kind) {
+    switch (kind) {
+        case RFL_LIST_ITEM:    return "list item";
+        case RFL_FOOTNOTE_DEF: return "footnote";
+        case RFL_TABLE_ROW:    return "table";
+        case RFL_PARAGRAPH:
+        case RFL_NON_REFLOWABLE:
+        default:               return "paragraph";
+    }
+}
+
+/** @brief Reflow the Markdown block or active selection around cursor_row. */
+bool editor_reflow_paragraph(Editor *ed) {
+    if (!ed) return false;
+    editor_touch_key(ed);
+
+    size_t total = buffer_line_count(&ed->buffer);
+    if (total == 0 || ed->cursor_row >= total) return false;
+
+    bool do_hard_wrap = (ed->wrap_mode == WRAP_MODE_HARD && ed->wrap_col > 0);
+    int limit = ed->wrap_col;
+
+    size_t fm_end_row = 0;
+    bool has_fm = find_front_matter_end(&ed->buffer, &fm_end_row);
+
+    // If an active selection spans rows, reflow every reflowable block within the selection
+    size_t sel_s_row = 0, sel_s_col = 0, sel_e_row = 0, sel_e_col = 0;
+    if (editor_get_selection(ed, &sel_s_row, &sel_s_col, &sel_e_row, &sel_e_col)) {
+        (void)sel_s_col;
+        if (sel_e_col == 0 && sel_e_row > sel_s_row) {
+            sel_e_row--;
+        }
+        if (sel_e_row >= total) sel_e_row = total - 1;
+
+        bool in_code = false;
+        char lang[32] = {0};
+        for (size_t r = 0; r < sel_s_row; ++r) {
+            MdParsedLine tmp;
+            md_parse_line(buffer_line(&ed->buffer, r), buffer_line_len(&ed->buffer, r),
+                          &in_code, lang, sizeof(lang), &tmp);
+            md_parsed_line_free(&tmp);
+        }
+
+        uint64_t group = 0;
+        size_t blocks_done = 0;
+        bool any_changed = false;
+        size_t r = sel_s_row;
+        size_t limit_row = sel_e_row;
+        size_t last_end_row = sel_s_row;
+
+        while (r <= limit_row && r < buffer_line_count(&ed->buffer)) {
+            size_t blk_start = 0, blk_end = 0;
+            ReflowLineInfo head;
+            if (!find_reflow_block(&ed->buffer, r, r, limit_row, in_code,
+                                   has_fm, fm_end_row, &blk_start, &blk_end, &head)) {
+                MdParsedLine tmp;
+                md_parse_line(buffer_line(&ed->buffer, r), buffer_line_len(&ed->buffer, r),
+                              &in_code, lang, sizeof(lang), &tmp);
+                md_parsed_line_free(&tmp);
+                r++;
+                continue;
+            }
+
+            size_t old_lines = blk_end - blk_start + 1;
+            size_t new_lines = old_lines;
+            bool changed = false;
+            bool ok = false;
+
+            if (head.kind == RFL_TABLE_ROW) {
+                size_t cols = 0;
+                ok = reflow_table_range(ed, blk_start, blk_end, head.first_prefix,
+                                        &group, &new_lines, &cols, &changed);
+            } else {
+                ok = reflow_text_range(ed, blk_start, blk_end, head.first_prefix,
+                                       head.cont_prefix, do_hard_wrap, limit,
+                                       &group, &new_lines, &changed);
+            }
+
+            if (ok) {
+                blocks_done++;
+                if (changed) any_changed = true;
+                if (new_lines >= old_lines) {
+                    limit_row += (new_lines - old_lines);
+                } else {
+                    size_t diff = old_lines - new_lines;
+                    limit_row = (limit_row >= diff) ? (limit_row - diff) : 0;
+                }
+                last_end_row = blk_start + new_lines - 1;
+                r = blk_start + new_lines;
+            } else {
+                r = blk_end + 1;
+            }
+        }
+
+        if (blocks_done == 0) {
+            editor_set_status(ed, "Cannot reflow selected block");
+            return false;
+        }
+
+        size_t cur_total = buffer_line_count(&ed->buffer);
+        if (last_end_row >= cur_total) last_end_row = cur_total - 1;
+        ed->cursor_row = last_end_row;
+        ed->cursor_col = buffer_line_len(&ed->buffer, ed->cursor_row);
+        ed->target_visual_col = utf8_byte_to_col(buffer_line(&ed->buffer, ed->cursor_row), ed->cursor_col);
+        ed->mark_active = false;
+        if (any_changed) ed->rendered_dirty = true;
+        editor_set_status(ed, "%s %zu block%s",
+                          do_hard_wrap ? "Reflowed" : "Unflowed",
+                          blocks_done, blocks_done == 1 ? "" : "s");
+        return true;
+    }
+
+    // Single block around cursor_row: determine fenced code-block state up to cursor_row
+    bool in_code = false;
+    char lang[32] = {0};
+    for (size_t r = 0; r < ed->cursor_row; ++r) {
+        MdParsedLine tmp;
+        md_parse_line(buffer_line(&ed->buffer, r), buffer_line_len(&ed->buffer, r),
+                      &in_code, lang, sizeof(lang), &tmp);
+        md_parsed_line_free(&tmp);
+    }
+
+    size_t start_row = 0, end_row = 0;
+    ReflowLineInfo head;
+    if (!find_reflow_block(&ed->buffer, ed->cursor_row, 0, total - 1, in_code,
+                           has_fm, fm_end_row, &start_row, &end_row, &head)) {
+        editor_set_status(ed, "Cannot reflow this block");
+        return false;
+    }
+
+    size_t old_count = end_row - start_row + 1;
+    size_t new_count = old_count;
+    uint64_t group = 0;
+    bool changed = false;
+
+    if (head.kind == RFL_TABLE_ROW) {
+        size_t cols = 0;
+        if (!reflow_table_range(ed, start_row, end_row, head.first_prefix,
+                                &group, &new_count, &cols, &changed)) {
+            editor_set_status(ed, "Cannot reflow this table");
+            return false;
+        }
+        ed->cursor_row = start_row + new_count - 1;
+        ed->cursor_col = buffer_line_len(&ed->buffer, ed->cursor_row);
+        ed->target_visual_col = utf8_byte_to_col(buffer_line(&ed->buffer, ed->cursor_row), ed->cursor_col);
+        ed->mark_active = false;
+        if (changed) ed->rendered_dirty = true;
+        editor_set_status(ed, "Reflowed table (%zu row%s, %zu col%s)",
+                          new_count, new_count == 1 ? "" : "s",
+                          cols, cols == 1 ? "" : "s");
+        return true;
+    }
+
+    if (!reflow_text_range(ed, start_row, end_row, head.first_prefix, head.cont_prefix,
+                           do_hard_wrap, limit, &group, &new_count, &changed)) {
+        return false;
+    }
+
+    ed->cursor_row = start_row + new_count - 1;
     ed->cursor_col = buffer_line_len(&ed->buffer, ed->cursor_row);
     ed->target_visual_col = utf8_byte_to_col(buffer_line(&ed->buffer, ed->cursor_row), ed->cursor_col);
     ed->mark_active = false;
-    ed->rendered_dirty = true;
-    editor_set_status(ed, "Reflowed paragraph (%zu -> %zu line%s)",
-                      old_count, out_count, out_count == 1 ? "" : "s");
+    if (changed) ed->rendered_dirty = true;
+
+    const char *label = reflow_kind_label(head.kind);
+    if (!do_hard_wrap) {
+        editor_set_status(ed, "Unflowed %s (%zu -> 1 line)", label, old_count);
+    } else {
+        editor_set_status(ed, "Reflowed %s (%zu -> %zu line%s)",
+                          label, old_count, new_count, new_count == 1 ? "" : "s");
+    }
     return true;
 }
 

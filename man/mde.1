@@ -69,10 +69,12 @@ or \fBW:OFF\fR). In Hard wrap mode, a vertical guide (\fB┆\fR) is rendered on
 the column ruler. Press \fBF4\fR or \fBAlt+L\fR at any time to cycle between
 \fBSoft\fR, \fBHard\fR (78 columns), and \fBOff\fR.
 .PP
-Press \fBAlt+J\fR to reflow or unflow the current paragraph: in Hard wrap mode,
-it reflows the paragraph to the column limit; in Soft and Off modes, it "unflows"
-the paragraph, joining multi-line wrapped text into a single continuous unwrapped
-line while preserving indentation and blockquote prefixes.
+Press \fBM-q\fR (\fBAlt+Q\fR) or \fBAlt+J\fR to reflow the current paragraph, list
+item, blockquote, footnote definition, Markdown table, or active selection: when
+Hard wrap mode has a line break column configured, lines are wrapped to that column
+with proper hanging indentation; otherwise (Soft wrap, Off, or no column set), lines
+are soft-reflowed (unflowed) into continuous lines with unnecessary line breaks and
+CR/CRLF removed.
 .SH KEYBINDINGS
 Control and Meta (\fBAlt\fR) keybindings follow standard GNU \fBnano\fR(1) conventions:
 .TP
@@ -184,8 +186,8 @@ Where Is (search forward) and Where Was (search backward) in the document.
 .BR Ctrl+\e " or " Alt+R
 Interactive Search and Replace (\fBY\fRes / \fBN\fRo / \fBA\fRll / Cancel).
 .TP
-.BR Alt+W " / " F3 " / " Alt+Q
-Repeat search forward (\fBAlt+W\fR, \fBF3\fR) or backward (\fBAlt+Q\fR).
+.BR Alt+W " / " F3
+Repeat search forward (\fBAlt+W\fR) or in the last search direction (\fBF3\fR).
 .TP
 .BR M-G " / " Alt+G " / " Ctrl+/ " / " ^_
 Go to a specific line number (and optional column).
@@ -194,11 +196,12 @@ Go to a specific line number (and optional column).
 Undo and Redo changes (grouped atomically; undoing back to the saved state
 clears the modified flag).
 .TP
-.B Alt+J
-Reflow or unflow the current Markdown paragraph: in Hard wrap mode, reflows
-(re-wraps) the paragraph to the configured column limit; in Soft and Off modes,
-unflows the paragraph (joins wrapped lines into a single continuous line),
-preserving indentation and blockquote prefixes.
+.BR M-q " / " Alt+Q " / " Alt+J
+Reflow the current Markdown paragraph, list item (unordered, ordered, or task),
+blockquote, footnote definition, pipe table, or active selection. Honors the
+currently configured line break column in Hard wrap mode; when no line break column
+is active (Soft / Off / 0), soft-reflows (unflows) into continuous lines and removes
+unnecessary CR/CRLF line breaks.
 .TP
 .B Alt+B
 Insert Markdown bold formatting markers (\fB**\fR) or wrap the active selection.

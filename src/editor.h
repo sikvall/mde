@@ -327,14 +327,19 @@ void editor_toggle_checkbox(Editor *ed);
 void editor_wrap_format(Editor *ed, const char *marker);
 
 /**
- * @brief Reflow (re-wrap) the contiguous Markdown paragraph around the cursor to wrap_col.
+ * @brief Reflow (re-wrap) the Markdown block or active selection around the cursor.
  *
- * In WRAP_MODE_HARD, reflows the paragraph lines to wrap_col.
- * In WRAP_MODE_SOFT and WRAP_MODE_OFF, unflows (joins) the paragraph into a single continuous line.
- * Preserves leading indentation and Markdown blockquote (`> `) prefixes.
+ * Supports plain/indented paragraphs, blockquotes (including nested), unordered/ordered/task
+ * lists (preserving hanging indentation), footnote definitions, and Markdown pipe tables
+ * (realigning columns and preserving alignment markers). When a selection is active, reflows
+ * all reflowable blocks within the selection atomically.
+ *
+ * Honors ed->wrap_col when WRAP_MODE_HARD is active and ed->wrap_col > 0.
+ * Otherwise (WRAP_MODE_SOFT, WRAP_MODE_OFF, or wrap_col == 0), performs a soft reflow
+ * (unflow) that joins wrapped lines into continuous lines and strips unnecessary CR/CRLF.
  *
  * @param ed Pointer to Editor.
- * @return true if the paragraph was reflowed or unflowed, false if cursor is not on a reflowable paragraph.
+ * @return true if at least one block was reflowed or unflowed, false if cursor is not on a reflowable block.
  */
 bool editor_reflow_paragraph(Editor *ed);
 

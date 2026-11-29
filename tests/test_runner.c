@@ -2714,6 +2714,239 @@ static void test_buffer_bounds_safety(void) {
     buffer_free(&fn_buf);
 }
 
+/** @brief Verify Markdown-aware reflow of lists, footnotes, tables, blockquotes, selections, wrap_col, and CR cleanup. */
+static void test_smart_reflow_objects(void) {
+    printf("--- Testing Smart Markdown Reflow (Lists, Footnotes, Tables, Selection, CR) ---\n");
+    Editor ed;
+
+    // 1. Unordered, ordered, task, and nested lists in Hard wrap mode
+    editor_init(&ed, NULL);
+    editor_set_wrap_col(&ed, 26);
+    const char *list_doc =
+        "- First bullet item\n"
+        "  that wraps across\n"
+        "  several short lines.\n"
+        "  - Nested child item\n"
+        "    with extra words.\n"
+        "10. Numbered item that\n"
+        "    wraps onto line two.\n"
+        "- [ ] Task description\n"
+        "      spanning lines.";
+    editor_paste_text(&ed, list_doc, strlen(list_doc));
+
+    // Reflow unordered item with cursor on its continuation line (row 1)
+    ed.cursor_row = 1; ed.cursor_col = 4;
+    TEST_ASSERT(editor_reflow_paragraph(&ed), "Reflowed unordered list item from continuation line");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 0), "- First bullet item that") == 0,
+                "Unordered list line 0 wrapped <= 26 cols");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 1), "  wraps across several") == 0,
+                "Unordered list line 1 preserved 2-space hanging indent");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 2), "  short lines.") == 0,
+                "Unordered list line 2 preserved 2-space hanging indent");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 3), "  - Nested child item") == 0,
+                "Nested child item not merged into parent item");
+
+    // Reflow nested child item (row 3..4)
+    ed.cursor_row = 3; ed.cursor_col = 2;
+    TEST_ASSERT(editor_reflow_paragraph(&ed), "Reflowed nested list item");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 3), "  - Nested child item with") == 0,
+                "Nested list line 0 wrapped <= 26 cols");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 4), "    extra words.") == 0,
+                "Nested list line 1 preserved 4-space hanging indent");
+
+    // Reflow ordered item "10. " (4-space hanging indent)
+    ed.cursor_row = 5; ed.cursor_col = 0;
+    TEST_ASSERT(editor_reflow_paragraph(&ed), "Reflowed ordered list item");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 5), "10. Numbered item that") == 0,
+                "Ordered list line 0 wrapped <= 26 cols");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 6), "    wraps onto line two.") == 0,
+                "Ordered list line 1 preserved 4-space hanging indent");
+
+    // Reflow task item "- [ ] " (6-space hanging indent)
+    ed.cursor_row = 7; ed.cursor_col = 0;
+    TEST_ASSERT(editor_reflow_paragraph(&ed), "Reflowed task list item");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 7), "- [ ] Task description") == 0,
+                "Task list line 0 wrapped <= 26 cols");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 8), "      spanning lines.") == 0,
+                "Task list line 1 preserved 6-space hanging indent");
+
+    // Soft reflow (unflow) of list items when wrap mode is Soft (no line break col)
+    editor_set_wrap_mode(&ed, WRAP_MODE_SOFT);
+    ed.cursor_row = 0; ed.cursor_col = 0;
+    TEST_ASSERT(editor_reflow_paragraph(&ed), "Soft reflowed unordered list item");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 0),
+                       "- First bullet item that wraps across several short lines.") == 0,
+                "Unordered list item joined into one continuous line");
+
+    // Single undo restores the hard-wrapped 3-line item
+    editor_undo(&ed);
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 0), "- First bullet item that") == 0 &&
+                strcmp(buffer_line(&ed.buffer, 1), "  wraps across several") == 0,
+                "Undo restored multi-line list item atomically");
+    editor_free(&ed);
+
+    // 2. Blockquoted list + nested blockquote + footnote definition
+    editor_init(&ed, NULL);
+    editor_set_wrap_col(&ed, 28);
+    const char *bq_fn_doc =
+        "> - Quoted bullet item\n"
+        ">   that continues here.\n"
+        "\n"
+        "> > Deeply nested\n"
+        "> > quoted text.\n"
+        "\n"
+        "[^note]: Long footnote text\n"
+        "    that wraps neatly.";
+    editor_paste_text(&ed, bq_fn_doc, strlen(bq_fn_doc));
+
+    ed.cursor_row = 1; ed.cursor_col = 4;
+    TEST_ASSERT(editor_reflow_paragraph(&ed), "Reflowed blockquoted list item");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 0), "> - Quoted bullet item that") == 0,
+                "Blockquoted list line 0 wrapped <= 28 cols");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 1), ">   continues here.") == 0,
+                "Blockquoted list line 1 preserved '>   ' hanging indent");
+
+    ed.cursor_row = 3; ed.cursor_col = 4;
+    TEST_ASSERT(editor_reflow_paragraph(&ed), "Reflowed nested blockquote");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 3), "> > Deeply nested quoted") == 0,
+                "Nested blockquote preserved '> > ' prefix");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 4), "> > text.") == 0,
+                "Nested blockquote continuation preserved '> > ' prefix");
+
+    ed.cursor_row = 7; ed.cursor_col = 4;
+    TEST_ASSERT(editor_reflow_paragraph(&ed), "Reflowed footnote definition from continuation line");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 6), "[^note]: Long footnote text") == 0,
+                "Footnote line 0 preserved [^note]: prefix");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 7), "    that wraps neatly.") == 0,
+                "Footnote continuation preserved 4-space indent");
+
+    // Soft reflow of footnote
+    editor_set_wrap_mode(&ed, WRAP_MODE_SOFT);
+    ed.cursor_row = 6; ed.cursor_col = 0;
+    TEST_ASSERT(editor_reflow_paragraph(&ed), "Soft reflowed footnote definition");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 6), "[^note]: Long footnote text that wraps neatly.") == 0,
+                "Footnote unflowed into single line");
+    editor_free(&ed);
+
+    // 3. Markdown pipe table reflow (alignments, escaped pipes, blockquote table)
+    editor_init(&ed, NULL);
+    const char *tbl_doc =
+        "| Name | Age | Note |\n"
+        "| :--- | ---: | :---: |\n"
+        "| Alice | 30 | a\\|b |\n"
+        "| Bob | 7 | Long note |\n"
+        "\n"
+        "> | K | V |\n"
+        "> | - | - |\n"
+        "> | key | value |";
+    editor_paste_text(&ed, tbl_doc, strlen(tbl_doc));
+
+    ed.cursor_row = 2; ed.cursor_col = 2;
+    TEST_ASSERT(editor_reflow_paragraph(&ed), "Reflowed Markdown pipe table");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 0), "| Name  | Age |   Note    |") == 0,
+                "Table header row aligned cleanly");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 1), "| :---- | --: | :-------: |") == 0,
+                "Table separator preserved left/right/center alignment markers");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 2), "| Alice |  30 |   a\\|b    |") == 0,
+                "Table row 1 respected right/center padding and escaped pipe");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 3), "| Bob   |   7 | Long note |") == 0,
+                "Table row 2 aligned cleanly");
+
+    // Undo restores original table atomically
+    editor_undo(&ed);
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 0), "| Name | Age | Note |") == 0,
+                "Single undo restored original Markdown table");
+
+    // Blockquoted table
+    ed.cursor_row = 5; ed.cursor_col = 2;
+    TEST_ASSERT(editor_reflow_paragraph(&ed), "Reflowed blockquoted Markdown table");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 5), "> | K   | V     |") == 0,
+                "Blockquoted table preserved '> ' prefix and aligned columns");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 6), "> | --- | ----- |") == 0,
+                "Blockquoted table separator aligned cleanly");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 7), "> | key | value |") == 0,
+                "Blockquoted table body aligned cleanly");
+    editor_free(&ed);
+
+    // 4. Selection reflow of an entire multi-item list + paragraph in one undo group
+    editor_init(&ed, NULL);
+    editor_set_wrap_mode(&ed, WRAP_MODE_SOFT);
+    const char *sel_doc =
+        "- Item one\n"
+        "  wrapped\n"
+        "- Item two\n"
+        "  wrapped\n"
+        "\n"
+        "Para line one\n"
+        "para line two.";
+    editor_paste_text(&ed, sel_doc, strlen(sel_doc));
+
+    ed.mark_active = true;
+    ed.mark_row = 0; ed.mark_col = 0;
+    ed.cursor_row = 6; ed.cursor_col = buffer_line_len(&ed.buffer, 6);
+    TEST_ASSERT(editor_reflow_paragraph(&ed), "Reflowed multi-block selection");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 0), "- Item one wrapped") == 0,
+                "Selection reflowed list item 1");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 1), "- Item two wrapped") == 0,
+                "Selection reflowed list item 2");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 2), "") == 0,
+                "Selection preserved blank separator line");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 3), "Para line one para line two.") == 0,
+                "Selection reflowed trailing paragraph");
+    editor_undo(&ed);
+    TEST_ASSERT(buffer_line_count(&ed.buffer) == 7,
+                "Single undo reverted entire multi-block selection reflow");
+    editor_free(&ed);
+
+    // 5. No line break column set (wrap_col == 0 even in HARD mode) + CR/CRLF cleanup
+    editor_init(&ed, NULL);
+    ed.wrap_mode = WRAP_MODE_HARD;
+    ed.wrap_col = 0; // No line break column configured
+    const char *crlf_doc = "First line\r\nsecond line\r\nthird line\r";
+    editor_paste_text(&ed, crlf_doc, strlen(crlf_doc));
+
+    ed.cursor_row = 0; ed.cursor_col = 0;
+    TEST_ASSERT(editor_reflow_paragraph(&ed), "Soft reflowed when wrap_col is 0");
+    TEST_ASSERT(buffer_line_count(&ed.buffer) == 1,
+                "CRLF lines joined into single line when no wrap_col is set");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 0), "First line second line third line") == 0,
+                "All CR characters removed during soft reflow");
+    TEST_ASSERT(strchr(buffer_line(&ed.buffer, 0), '\r') == NULL,
+                "No stray CR bytes remain after reflow");
+    editor_free(&ed);
+
+    // 6. Non-reflowable blocks remain untouched (YAML front matter, code block, link ref def, hrule)
+    editor_init(&ed, NULL);
+    editor_set_wrap_col(&ed, 30);
+    const char *protected_doc =
+        "---\n"
+        "title: My Book\n"
+        "author: Jane Doe\n"
+        "---\n"
+        "\n"
+        "[ref]: https://example.com\n"
+        "Paragraph below link ref\n"
+        "stays separate.\n"
+        "\n"
+        "```c\n"
+        "int a = 1;\n"
+        "int b = 2;\n"
+        "```";
+    editor_paste_text(&ed, protected_doc, strlen(protected_doc));
+
+    ed.cursor_row = 1; ed.cursor_col = 0;
+    TEST_ASSERT(!editor_reflow_paragraph(&ed), "YAML front matter is not reflowed");
+    ed.cursor_row = 5; ed.cursor_col = 0;
+    TEST_ASSERT(!editor_reflow_paragraph(&ed), "Link reference definition is not reflowed");
+    ed.cursor_row = 6; ed.cursor_col = 0;
+    TEST_ASSERT(editor_reflow_paragraph(&ed), "Paragraph below link ref reflows without merging link ref");
+    TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 5), "[ref]: https://example.com") == 0,
+                "Link reference definition untouched");
+    ed.cursor_row = 10; ed.cursor_col = 0;
+    TEST_ASSERT(!editor_reflow_paragraph(&ed), "Fenced code block content is not reflowed");
+    editor_free(&ed);
+}
+
 /** @brief Run all unit test suites and return 0 on 100% pass, 1 on any failure. */
 int main(void) {
     setlocale(LC_ALL, "");
@@ -2750,6 +2983,7 @@ int main(void) {
     test_footnote_navigation_and_config_persistence();
     test_epub_system();
     test_buffer_bounds_safety();
+    test_smart_reflow_objects();
 
     printf("==========================================\n");
     printf("Test Results: %d / %d tests passed (%.1f%%)\n",

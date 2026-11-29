@@ -640,7 +640,7 @@ static const ShortcutHint s_hints_r4[] = {
     { "M-D", "Stats" },
     { "M-M", "Jump" },
     { "F7", "Follow" },
-    { "M-J", "Reflow" },
+    { "M-Q", "Reflow" },
     { "F10", "Hints" }
 };
 

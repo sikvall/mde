@@ -59,10 +59,10 @@
   - Automatically detects and uses **`pandoc`** (invoked safely via `fork`/`execvp`, never a shell) when installed, with full built-in C11 exporters for HTML5, structured XML, EPUB 2/3, LaTeX, and UNIX/Linux man pages as zero-dependency native fallbacks.
   - **Native EPUB 2/3 & Standalone `md2epub` CLI Tool**: EPUB export is powered natively in C11 using `libzip-dev`, creating compliant Open Container Format (OCF) archives with uncompressed `mimetype` at offset 0, automatic chapter splitting on `# ` headings and linked files, YAML front-matter metadata parsing, local image bundling, and multi-level table-of-contents navigation (`nav.xhtml` and `toc.ncx`). You can also use the standalone `md2epub` command directly from the shell (`md2epub book.md -o book.epub`).
   - Pre-fills the output filename based on the current file and updates extensions automatically as you choose a format; press `Tab` to customize the destination path, `L` to toggle linked-file inclusion, or `E` to toggle between Pandoc and Built-in engines. If the destination file already exists, an explicit `(Y)es / (N)o` overwrite confirmation is required before writing.
-- **Document Outline (`F9` / `Alt+T`), Search & Replace (`Ctrl+\` / `Alt+R`) & Paragraph Reflow (`Alt+J`)**:
+- **Document Outline (`F9` / `Alt+T`), Search & Replace (`Ctrl+\` / `Alt+R`) & Smart Markdown Reflow (`M-q` / `Alt+J`)**:
   - **Document Outline (`F9` / `Alt+T`)**: Opens a scrollable heading navigator listing all H1–H6 headings in the active file; press `Enter` to jump directly to any section.
   - **Search & Replace (`Ctrl+\` / `Alt+R`)**: Interactive Nano-style replacement (`Y` Replace, `N` Skip, `A` Replace All, `Esc`/`^C` Cancel) with atomic undo.
-  - **Paragraph Reflow & Unflow (`Alt+J`)**: In Hard wrap mode, reflows (re-wraps) the current Markdown paragraph to the configured column limit (preserving indentation and blockquote `> ` prefixes). In Soft and Off wrap modes, "unflows" the paragraph instead, joining multi-line wrapped text into a single continuous unwrapped line (preserving indentation and blockquotes) with full atomic undo/redo.
+  - **Smart Markdown Reflow & Soft Unflow (`M-q` / `Alt+Q` / `Alt+J`)**: Reflows paragraphs, unordered/ordered/task lists (with hanging indentation), nested blockquotes, footnote definitions, Markdown pipe tables (realigning columns and alignment markers), or multi-block selections. Honors the active line break column in Hard wrap mode; when no break column is set (Soft / Off / 0), soft-reflows (unflows) into continuous lines and strips unnecessary CR/CRLF breaks with full atomic undo/redo.
   - **Rich Table & Link Preview**: Markdown tables render with aligned Unicode box-drawing borders (`┌─┬─┐`), and links display directional cues (`↗` external URL, `→` local file, `↓` `#anchor`).
   - **Safe Atomic Saves & Exact Undo Tracking**: File saves resolve symlinks, preserve permissions, and atomically rename temporary files into place; undoing back to the last saved state accurately clears the dirty `[*]` indicator.
 - **Nano-Compatible Control Keys & Persistent Bottom Shortcut Hint Rows**:
@@ -358,7 +358,7 @@ md2epub -q -o release/handbook.epub handbook.md
 | **`Ctrl+W`** | Where Is — Search forward for text |
 | **`Ctrl+Q`** | Where Was — Search backward for text |
 | **`Ctrl+\` / `Alt+R`** | Search and Replace (Yes / No / All) |
-| **`Alt+W` / `F3`** | Repeat search forward (`Alt+Q` repeats backward) |
+| **`Alt+W` / `F3`** | Repeat last search |
 | **`M-G` / `Alt+G` / `^_`** | Go to line number (and optional column; also `Ctrl+/`) |
 | **`Ctrl+C`** | Display current cursor location (also cancels prompts/dialogs) |
 | **`Alt+A` / `Ctrl+6` / `Ctrl+Space`** | Set or unset selection mark anchor (move cursor to select) |
@@ -368,7 +368,7 @@ md2epub -q -o release/handbook.epub handbook.md
 | **`Esc`** | Clear active selection mark (Cancel in prompts/dialogs) |
 | **`Alt+U`** | Undo last change |
 | **`Alt+E`** | Redo last undone change |
-| **`Alt+J`** | Reflow paragraph (Hard wrap) or Unflow paragraph (Soft / Off wrap) |
+| **`M-q` / `Alt+Q` / `Alt+J`** | Reflow paragraph, list, quote, footnote, table, or selection (soft unflow when no break column is set) |
 | **`Ctrl+T`** | Toggle checkbox `[ ]` <-> `[x]` on current line |
 | **`Alt+B`** | Insert Bold markers (`**...**`) or wrap selection |
 | **`Ctrl+A` / `Home`** | Jump to beginning of line |
