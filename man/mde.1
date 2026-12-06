@@ -25,10 +25,10 @@ description, build date/time, author, and maintainer), then exit.
 .TP
 .BR \-w " " \fISPEC\fR ", " \-\-wrap " " \fISPEC\fR ", " \-\-wrap=\fISPEC\fR
 Set the line wrapping mode or column limit at startup.
-\fISPEC\fR may be \fBsoft\fR (default visual soft-wrapping without physical newlines),
-\fBhard\fR (automatic line breaking at column limit, default 68), \fBoff\fR (or \fBnone\fR /
+\fISPEC\fR may be \fBhard\fR (default automatic line breaking at column limit, default 68),
+\fBsoft\fR (visual soft-wrapping without physical newlines), \fBoff\fR (or \fBnone\fR /
 \fB0\fR) to disable wrapping, or an integer between \fB20\fR and \fB255\fR for hard wrapping.
-Defaults to \fBsoft\fR.
+Defaults to \fBhard\fR at \fB68\fR columns (unless overridden by \fI~/.config/mde/config\fR).
 .SH VIEW MODES
 Press \fBF2\fR or \fBAlt+P\fR to cycle between three editing modes:
 .TP
@@ -43,22 +43,22 @@ and prominent Markdown markers on the active line.
 .B Preview View
 Fullscreen formatted Markdown view with full cursor tracking, mouse navigation,
 and interactive editing.
-.SH LINE WRAPPING & PARAGRAPH UNFLOW
+.SH LINE WRAPPING & SMART REFLOW
 \fBmde\fR supports three line wrap modes:
 .TP
-.B Soft Line Wraps (default)
-Long lines wrap visually at word boundaries (or UTF-8 character boundaries) in
-the editor pane without inserting physical newline characters into the buffer.
-Continuation lines display a subtle gutter dot (\fB·\fR), and cursor navigation
-fluidly navigates visual sublines with the Up and Down arrow keys and mouse
-clicks. Horizontal scrolling is disabled so all text is immediately visible.
-.TP
-.B Hard Line Wraps
+.B Hard Line Wraps (default, 68 columns)
 Lines are automatically broken at word boundaries by inserting a physical newline
 character when typing past the configured column limit (default \fB68\fR).
 Leading indentation and Markdown blockquote (\fB> \fR) prefixes are preserved on
 continuation lines, and unbroken tokens longer than the limit are broken on a
 valid UTF-8 character boundary.
+.TP
+.B Soft Line Wraps
+Long lines wrap visually at word boundaries (or UTF-8 character boundaries) in
+the editor pane without inserting physical newline characters into the buffer.
+Continuation lines display a subtle gutter dot (\fB·\fR), and cursor navigation
+fluidly navigates visual sublines with the Up and Down arrow keys and mouse
+clicks. Horizontal scrolling is disabled so all text is immediately visible.
 .TP
 .B No Line Wraps (Off)
 Disables line wrapping completely. Long lines extend horizontally across the buffer
@@ -79,8 +79,9 @@ CR/CRLF removed.
 Control and Meta (\fBAlt\fR) keybindings follow standard GNU \fBnano\fR(1) conventions:
 .TP
 .BR Ctrl+G " or " F1
-Display the interactive two-tab help overlay (Tab 1: Editor Cheat Sheet,
-Tab 2: Markdown Syntax Guide).
+Display the scrollable, word-wrapped three-tab help overlay (Tab 1: Cheat Sheet,
+Tab 2: Markdown Guide, Tab 3: User Guide). Switch tabs with \fB1\fR\-\fB3\fR,
+\fBTab\fR, or \fB\(<-\fR/\fB\(->\fR.
 .TP
 .B Ctrl+X
 Exit mde. Prompts to save or discard if unsaved changes exist.
@@ -113,16 +114,23 @@ Open the Document Metadata modal dialogue to view and edit common book metadata
 Cover Image, and Custom CSS). Changes are automatically synchronized to the
 document's YAML front matter and included in EPUB exports.
 .TP
+.B Alt+.
+Open the Settings & Preferences modal to configure wrap mode, wrap column
+(\fB0\fR or \fB20\fR\-\fB255\fR), tab/indent size (\fB1\fR\-\fB8\fR), tilde
+backup creation, shortcut hint rows, and case-sensitive/regex search defaults.
+Saving persists settings to \fI~/.config/mde/config\fR.
+.TP
 .BR F6 " or " Alt+H
 Open the file picker to insert a relative Markdown hypertext link
 (\fB[Label](file.md)\fR) at the cursor, wrapping the active selection or
 deriving the label from the target file's H1 heading.
 .TP
 .BR F7 " or " Alt+O
-Follow a local Markdown file link or \fB#heading\fR anchor under the cursor
-(prompts to save unsaved changes before loading a different file, creates a new
-buffer if the target file does not yet exist) and pushes the current location
-onto the link history stack.
+Follow a local Markdown file link, \fB#heading\fR anchor, or footnote reference
+(\fB[^note]\fR) / definition (\fB[^note]:\fR) under the cursor (prompts to save
+unsaved changes before loading a different file, creates a new buffer if the
+target file does not yet exist) and pushes the current location onto the link
+history stack.
 .TP
 .BR F8 " or " Alt+\-
 Navigate back to the previously visited linked file and restore the cursor
@@ -182,14 +190,18 @@ also cancels active prompts and dialogs.
 .TP
 .BR Ctrl+W " / " Ctrl+Q
 Where Is (search forward) and Where Was (search backward) in the document.
+Inside any search prompt, press \fBAlt+C\fR to toggle case-sensitive matching
+and \fBAlt+X\fR to toggle POSIX Extended Regular Expression (\fBERE\fR) search.
 .TP
 .BR Ctrl+\e " or " Alt+R
-Interactive Search and Replace (\fBY\fRes / \fBN\fRo / \fBA\fRll / Cancel).
+Interactive Search and Replace (\fBY\fRes / \fBN\fRo / \fBA\fRll / Cancel),
+honoring case-sensitive and regex toggles.
 .TP
-.BR Alt+W " / " F3
-Repeat search forward (\fBAlt+W\fR) or in the last search direction (\fBF3\fR).
+.BR Alt+W " / " F3 " / " Shift+F3
+Repeat search forward (\fBAlt+W\fR), in the last search direction (\fBF3\fR),
+or backward (\fBShift+F3\fR).
 .TP
-.BR M-G " / " Alt+G " / " Ctrl+/ " / " ^_
+.BR M-G " / " Alt+G " / " Alt+: " / " Ctrl+/ " / " ^_
 Go to a specific line number (and optional column).
 .TP
 .BR Alt+U " / " Alt+E
@@ -205,6 +217,19 @@ unnecessary CR/CRLF line breaks.
 .TP
 .B Alt+B
 Insert Markdown bold formatting markers (\fB**\fR) or wrap the active selection.
+.TP
+.BR Alt+* " / " Alt+_
+Insert Markdown italic formatting markers (\fB*\fR) or wrap the active selection.
+.TP
+.BR Alt+C " / " Alt+`
+Insert Markdown inline code markers (\fB`\fR) or wrap the active selection.
+.TP
+.BR Alt+S " / " Alt+~
+Insert Markdown strikethrough markers (\fB~~\fR) or wrap the active selection.
+.TP
+.BR Alt+# " / " Alt+0 " / " Alt+1 \- Alt+5
+Cycle ATX heading level (\fBAlt+#\fR / \fBAlt+0\fR: plain \(-> H1\-H6 \(-> plain)
+or set/toggle heading levels H1 through H5 directly (\fBAlt+1\fR\-\fBAlt+5\fR).
 .TP
 .BR Ctrl+A " / " Home " and " Ctrl+E " / " End
 Jump to beginning or end of current line.
@@ -229,7 +254,11 @@ Smart list and task auto-continuation with auto-indent. Hitting Enter on an
 empty list item cancels the list.
 .TP
 .BR Tab " / " Shift+Tab " (or " Alt+} " / " Alt+{ )
-Indent or unindent the current line by 2 spaces.
+Indent or unindent the current line (or all lines in an active selection) by the
+configured \fItab_size\fR (default 2 spaces, configurable 1\-8 via \fBAlt+.\fR).
+Inside a Markdown pipe table row without a selection, \fBTab\fR and
+\fBShift+Tab\fR navigate between cells and rows, appending a new matching row
+when tabbing past the final cell of the table.
 .TP
 .B Ins
 Toggle between Insert mode (steady block cursor) and Overwrite mode (steady
@@ -270,11 +299,13 @@ Input documents are automatically split into distinct chapters at each top-level
 H1 heading (\fB#\fR) and at linked file boundaries. A multi-level table of contents
 is automatically generated for both EPUB 3 (\fIEPUB/nav.xhtml\fR) and EPUB 2
 (\fIEPUB/toc.ncx\fR).
-.SS Asset Bundling & OCF Standards
+.SS Asset Bundling, Cover Page & OCF Standards
 Referenced local images (\fI![alt](images/pic.png)\fR) are automatically copied and
 bundled into the archive's \fIEPUB/images/\fR directory with matching MIME types
-declared in \fIEPUB/package.opf\fR. The archive strictly follows the Open Container
-Format (OCF) standard, writing an uncompressed \fImimetype\fR file at offset 0.
+declared in \fIEPUB/package.opf\fR. When a cover image is specified, an explicit
+\fIEPUB/cover.xhtml\fR cover page is generated and placed first in the spine.
+The archive strictly follows the Open Container Format (OCF) standard, writing an
+uncompressed \fImimetype\fR file at offset 0.
 .SS Standalone CLI Tool
 The EPUB publishing engine is also available as a standalone command-line tool,
 \fBmd2epub\fR(1), suitable for scripts, automated build pipelines, and terminal use:
@@ -327,6 +358,14 @@ Preview any exported manual directly in the terminal with:
 .RS
 .B man \-l output.1
 .RE
+.SH CONFIGURATION, BACKUPS & RECOVERY
+User preferences are stored in \fI~/.config/mde/config\fR (or \fI$XDG_CONFIG_HOME/mde/config\fR,
+falling back to \fI~/.mde/config\fR) and can be edited interactively via \fBAlt+.\fR.
+When \fBmake_backup\fR is enabled (default), \fBmde\fR creates a single-session
+Emacs-style backup (\fIfilename~\fR) before the first overwrite. Unsaved edits are
+autosaved to \fI#filename#\fR every 15 seconds; reopening a file with a newer
+autosave prompts to recover, discard, or ignore it. Terminal bracketed paste mode
+inserts multi-line pastes as a single atomic undoable operation.
 .SH EXAMPLES
 .TP
 Open or create a Markdown document with default 68-column automatic line break:

@@ -35,7 +35,7 @@
   - **Active Line Gutter Marker (`▶`)**: Visually indicates the currently active line in the gutter.
   - **Prominent Active Markers**: Syntax markers (`#`, `**`, `*`, `` ` ``, `~~`, `[ ]`, `[x]`, `>`) on the active line are highlighted vibrantly in bold accent color so you can clearly see and edit Markdown delimiters.
   - **Column Ruler**: A top-aligned ruler displaying ticks (`·`), 5-column markers (`+`), 10-column tens numbers, a dynamic wrap guide (`┆`) at the active line break column, and an interactive cursor column pointer (`▼`).
-- **Three Line Wrap Modes (Default: Soft Wrap)**:
+- **Three Line Wrap Modes (Default: Hard Wrap at 68 cols)**:
   - **Hard Line Wraps (`WRAP_MODE_HARD`, Default at 68 cols)**: Automatically breaks lines at word boundaries by inserting physical `\n` when typing past the configured column limit (default 68), stripping break whitespace and moving the wrapped word and cursor seamlessly onto the next line while preserving indentation and Markdown blockquote (`> `) prefixes. Falls back to a UTF-8 boundary break for unbroken tokens exceeding the limit.
   - **Soft Line Wraps (`WRAP_MODE_SOFT`)**: Responsive visual soft-wrapping in the editor pane without inserting physical newlines (`\n`) into the buffer. Lines wrap neatly at word boundaries (or UTF-8 character boundaries) with subtle gutter continuation markers (`·`), keeping cursor navigation fluid across visual sublines (`↑`/`↓`) and mouse clicks. Horizontal scrolling is disabled so lines remain completely visible.
   - **No Line Wraps (`WRAP_MODE_OFF`)**: Disables line wrapping; lines extend horizontally across the buffer with horizontal scrolling (`scroll_col`).
@@ -61,13 +61,14 @@
   - Pre-fills the output filename based on the current file and updates extensions automatically as you choose a format; press `Tab` to customize the destination path, `L` to toggle linked-file inclusion, or `E` to toggle between Pandoc and Built-in engines. If the destination file already exists, an explicit `(Y)es / (N)o` overwrite confirmation is required before writing.
 - **Document Outline (`F9` / `Alt+T`), Search & Replace (`Ctrl+\` / `Alt+R`) & Smart Markdown Reflow (`M-q` / `Alt+J`)**:
   - **Document Outline (`F9` / `Alt+T`)**: Opens a scrollable heading navigator listing all H1–H6 headings in the active file; press `Enter` to jump directly to any section.
-  - **Search & Replace (`Ctrl+\` / `Alt+R`)**: Interactive Nano-style replacement (`Y` Replace, `N` Skip, `A` Replace All, `Esc`/`^C` Cancel) with atomic undo.
+  - **Search & Replace (`Ctrl+\` / `Alt+R`)**: Interactive Nano-style replacement (`Y` Replace, `N` Skip, `A` Replace All, `Esc`/`^C` Cancel) with atomic undo, plus live **`Alt+C`** (Case-Sensitive) and **`Alt+X`** (POSIX Extended Regex) toggles inside any search prompt.
   - **Smart Markdown Reflow & Soft Unflow (`M-q` / `Alt+Q` / `Alt+J`)**: Reflows paragraphs, unordered/ordered/task lists (with hanging indentation), nested blockquotes, footnote definitions, Markdown pipe tables (realigning columns and alignment markers), or multi-block selections. Honors the active line break column in Hard wrap mode; when no break column is set (Soft / Off / 0), soft-reflows (unflows) into continuous lines and strips unnecessary CR/CRLF breaks with full atomic undo/redo.
   - **Rich Table & Link Preview**: Markdown tables render with aligned Unicode box-drawing borders (`┌─┬─┐`), and links display directional cues (`↗` external URL, `→` local file, `↓` `#anchor`).
-  - **Safe Atomic Saves & Exact Undo Tracking**: File saves resolve symlinks, preserve permissions, and atomically rename temporary files into place; undoing back to the last saved state accurately clears the dirty `[*]` indicator.
+  - **Safe Atomic Saves, Throttled Autosave & Crash Recovery**: File saves resolve symlinks, preserve permissions, honor `make_backup` (`filename~`), and atomically rename temporary files into place; undoing back to the last saved state clears the dirty `[*]` indicator. Unsaved edits autosave to `#filename#` every 15 seconds, and reopening prompts to recover, discard, or ignore a newer autosave.
+  - **Interactive Settings & Preferences (`Alt+.`)**: Configure wrap mode, wrap column (`0` or `20`–`255`), tab/indent width (`1`–`8`), tilde backups, shortcut hint rows, and case-sensitive/regex search defaults, persisted to `~/.config/mde/config`.
 - **Nano-Compatible Control Keys & Persistent Bottom Shortcut Hint Rows**:
   - Control and Meta (`Alt`) keybindings are synchronized with GNU `nano` (`^G` Help, `^X` Exit, `^O` Write Out, `^R` Read File, `^S` Save, `^W`/`^Q` Search, `^K` Cut, `^U` Paste, `M-6` Copy, `M-A` Mark, `M-U`/`M-E` Undo/Redo, `^C` Location, `^/` Go to Line, `^Y`/`^V` Page Up/Down, `^B`/`^F`/`^P`/`^N` Navigation).
-  - Displays two rows of prominent nano-style shortcut key hints at the bottom of the screen (or three on taller displays $\ge 28$ rows), styled with reverse-video key badges and clear labels.
+  - Displays up to five rows of prominent nano-style shortcut key hints at the bottom of the screen on standard displays ($\ge 24$ rows, scaling down cleanly on smaller terminals), toggleable with `F10` / `F12` / `Alt+K`.
 - **Selection & Clipboard Editing**:
   - **`Alt+A` / `Ctrl+6` / `Ctrl+Space`**: Set or unset selection mark. Move cursor (arrows, `Ctrl+A`, `Ctrl+E`, mouse click) to extend the visual selection highlight (`A_REVERSE`).
   - **`Ctrl+K` / `Alt+6` / `Ctrl+U`**: Cut or copy the active selection (or the entire current line when no mark is set), and paste with undo/redo support. Clipboard is synchronized with terminal/system clipboard via ANSI OSC 52 escape sequences.
@@ -75,8 +76,10 @@
 - **Smart Markdown Editing Helpers**:
   - **List Auto-Continuation**: Pressing `Enter` on a list item (`-`, `*`, `+`, `1.`) or task box (`- [ ]`) automatically inserts the next item with the correct indentation or incremented numbering. Hitting `Enter` on an empty bullet cancels the list.
   - **Task Checkbox Toggle (`Ctrl+T`)**: Instantly toggle `- [ ]` $\leftrightarrow$ `- [x]` under the cursor, or convert any line into a task item.
-  - **Quick Formatting (`Alt+B`)**: Insert bold markers (`**...**`) or wrap the currently selected text.
-  - **Quick Navigation (`Ctrl+A` / `Ctrl+E` / `Ctrl+/`)**: Jump to beginning (`Home`) or end (`End`) of current line, or jump to any line/column with `Ctrl+/` (`Alt+G`).
+  - **Quick Formatting & Headings**: Insert or wrap selections with **`Alt+B`** (`**bold**`), **`Alt+*` / `Alt+_`** (`*italic*`), **`Alt+C` / ``Alt+` ``** (`` `code` ``), and **`Alt+S` / `Alt+~`** (`~~strikethrough~~`). Cycle ATX headings with **`Alt+#` / `Alt+0`** or toggle H1–H5 directly with **`Alt+1`–`Alt+5`**.
+  - **Smart Tables & Multi-Line Indent**: Press **`Tab` / `Shift+Tab`** to indent or unindent all lines in an active selection (by configurable `tab_size`), or inside a Markdown pipe table row to jump between cells and rows (appending a new row when tabbing past the final cell). Press **`M-q`** to realign table columns.
+  - **Terminal Bracketed Paste**: Multi-line pastes from the terminal are inserted atomically in one undo group with CR/CRLF normalization.
+  - **Quick Navigation (`Ctrl+A` / `Ctrl+E` / `Ctrl+/`)**: Jump to beginning (`Home`) or end (`End`) of current line, or jump to any line/column with `Ctrl+/` (`Alt+G` / `Alt+:`).
 - **Full UTF-8 & Unicode Support**:
   - Accurate terminal column calculation via `wcwidth`.
   - Multi-byte character navigation and wide characters (emojis, box drawing, accented characters).
@@ -84,10 +87,11 @@
   - The cursor remains steady and non-flashing at all times for distraction-free writing.
   - Insert mode (default) features a steady solid block cursor (`█`).
   - Pressing **`Ins`** toggles Overwrite mode with a steady underscore cursor (`_`).
-- **Two-Tab Interactive Help Overlay (`Ctrl+G` / `F1`)**:
-  - **Tab 1: Editor Cheat Sheet**: Quick reference for all editor keybindings, navigation, and controls.
-  - **Tab 2: Markdown Syntax Guide**: Learn about all Markdown functions (headings, styles, lists, tasks, blockquotes, code blocks, tables, rules, and smart features) with scrollable reference.
-  - Switch tabs with `Tab`, `1`, `2`, or `←`/`→`, scroll with `↑`/`↓` or `PgUp`/`PgDn`, and close with `Esc`, `q`, `Ctrl+G`, or `Ctrl+X`.
+- **Three-Tab Word-Wrapped Interactive Help Overlay (`Ctrl+G` / `F1`)**:
+  - **Tab 1: Cheat Sheet**: Quick reference for all editor keybindings, navigation, and controls.
+  - **Tab 2: Markdown Guide**: Reference for headings, emphasis, lists, tasks, blockquotes, code blocks, links, footnotes, tables, and smart features.
+  - **Tab 3: User Guide**: Step-by-step guide to using `mde` (views, formatting, wrapping & `M-q` reflow, tables, regex search, multi-file linking, metadata/exporting, settings & crash recovery).
+  - Dynamically word-wraps to any terminal width. Switch tabs with `Tab` / `Shift+Tab`, `1`–`3`, or `←`/`→`, scroll with `↑`/`↓` or `PgUp`/`PgDn`, and close with `Esc`, `q`, `Ctrl+G`, or `Ctrl+X`.
 
 ---
 
@@ -117,7 +121,7 @@ Updating this single file automatically updates the CLI output (`mde -v`), the h
 - **Automated Chapter Splitting**: Automatically divides single large documents into clean, standalone XHTML chapter files at every top-level H1 (`# `) heading boundary.
 - **Multi-File Document & Book Bundling**: Seamlessly discovers all locally linked Markdown documents (`[Chapter 1](chap01.md)`), traverses the link graph, and packages each file into an individual chapter document (`ch001.xhtml`, `ch002.xhtml`, etc.) with internal relative links automatically rewritten into working intra-archive chapter anchors.
 - **Interactive Metadata Editing (`Alt+I`)**: Full in-editor modal dialogue to inspect and update common book metadata, synchronized directly with YAML front matter.
-- **Cover Image & Asset Bundling**: Automatically embeds cover pictures and all referenced local images (`![alt](images/photo.png)`) directly into `EPUB/images/`, declaring their MIME types and properties in `package.opf`.
+- **Cover Page & Asset Bundling**: Automatically embeds cover pictures (generating an explicit `EPUB/cover.xhtml` cover page first in the spine) and all referenced local images (`![alt](images/photo.png)`) into `EPUB/images/`, declaring their MIME types and properties in `package.opf`.
 - **Typographic Stylesheet**: Ships with a built-in clean typography CSS designed for high legibility on e-ink readers and mobile screens, or accepts a custom CSS file.
 
 ---
@@ -330,7 +334,7 @@ md2epub -q -o release/handbook.epub handbook.md
 |---|---|
 | **`-h`, `--help`** | Display command-line usage and keybindings summary |
 | **`-v`, `--version`** | Print all version and build metadata from `src/version.h` (app name, title, version string & major.minor.patch, description, build date/time, author, maintainer) |
-| **`-w <spec>`, `--wrap <spec>`, `--wrap=<spec>`** | Set line wrapping mode (`soft`, `hard`, `off`, or `20`–`255` columns; default `soft`) |
+| **`-w <spec>`, `--wrap <spec>`, `--wrap=<spec>`** | Set line wrapping mode (`hard`, `soft`, `off`, or `20`–`255` columns; default `hard`, `68`) |
 
 ---
 
@@ -338,16 +342,17 @@ md2epub -q -o release/handbook.epub handbook.md
 
 | Shortcut | Description |
 |---|---|
-| **`Ctrl+G` / `F1`** | Get Help overlay (Tab 1: Editor Cheat Sheet, Tab 2: Markdown Guide) |
+| **`Ctrl+G` / `F1`** | Get Help overlay (Tab 1: Cheat Sheet, Tab 2: Markdown Guide, Tab 3: User Guide) |
 | **`Ctrl+X`** | Exit editor (prompts to save unsaved changes) |
 | **`Ctrl+S`** | Save current file directly (opens Write Out dialogue if untitled) |
 | **`Ctrl+O`** | Write Out (Save As file dialogue to choose directory & name) |
 | **`Ctrl+R`** | Read / Open file dialogue to browse and open a file |
 | **`F5` / `Alt+X`** | Open Export Menu (**HTML**, **XML**, **EPUB**, **LaTeX**, **Man**; press `M` to edit metadata; bundles linked `.md` files) |
 | **`Alt+I`** | Document Metadata editor (Title, Author, Language, Date, Publisher, ID, Rights, Cover, CSS) |
+| **`Alt+.`** | Settings & Preferences modal (wrap mode/col, tab size, tilde backup, hints, search modes) |
 | **`F6` / `Alt+H`** | Insert hypertext file link `[Label](relative/file.md)` via file picker |
-| **`F7` / `Alt+O`** | Follow Markdown file link or `#heading` anchor under cursor |
-| **`F8` / `Alt+-`** | Navigate back to previous linked file & cursor position |
+| **`F7` / `Alt+O`** | Follow Markdown file link, `#heading` anchor, or footnote ref/definition under cursor |
+| **`F8` / `Alt+-`** | Navigate back to previous linked file or footnote & cursor position |
 | **`F9` / `Alt+T`** | Open Document Outline modal to jump to any H1–H6 heading |
 | **`Alt+D`** | Live document and selection statistics modal (words, chars, reading time) |
 | **`M-M` / `F11` / `^]`** | Jump to matching bracket `()`, `[]`, `{}`, `<>`, or delimiter pair (`**`, `~~`, `` ` ``, ```` ``` ````; also `Alt+]`) |
@@ -355,11 +360,11 @@ md2epub -q -o release/handbook.epub handbook.md
 | **`F2` / `Alt+P`** | Cycle View Modes (**Split** → **In-Place** → **Preview**) |
 | **`F4` / `Alt+L`** | Cycle wrap modes (**Hard (68)** → **Off** → **Soft**) |
 | **`Ctrl+L`** | Refresh / redraw screen |
-| **`Ctrl+W`** | Where Is — Search forward for text |
-| **`Ctrl+Q`** | Where Was — Search backward for text |
-| **`Ctrl+\` / `Alt+R`** | Search and Replace (Yes / No / All) |
-| **`Alt+W` / `F3`** | Repeat last search |
-| **`M-G` / `Alt+G` / `^_`** | Go to line number (and optional column; also `Ctrl+/`) |
+| **`Ctrl+W`** | Where Is — Search forward (`Alt+C` toggles Case-Sensitive, `Alt+X` toggles POSIX ERE Regex) |
+| **`Ctrl+Q`** | Where Was — Search backward (`Alt+C` toggles Case-Sensitive, `Alt+X` toggles POSIX ERE Regex) |
+| **`Ctrl+\` / `Alt+R`** | Search and Replace (Yes / No / All; honors Case & Regex toggles) |
+| **`Alt+W` / `F3` / `Shift+F3`** | Repeat search (forward / last direction / backward) |
+| **`M-G` / `Alt+G` / `Alt+:` / `^_`** | Go to line number (and optional column; also `Ctrl+/`) |
 | **`Ctrl+C`** | Display current cursor location (also cancels prompts/dialogs) |
 | **`Alt+A` / `Ctrl+6` / `Ctrl+Space`** | Set or unset selection mark anchor (move cursor to select) |
 | **`Ctrl+K`** | Cut active selection, or cut entire current line if no mark is set |
@@ -371,6 +376,10 @@ md2epub -q -o release/handbook.epub handbook.md
 | **`M-q` / `Alt+Q` / `Alt+J`** | Reflow paragraph, list, quote, footnote, table, or selection (soft unflow when no break column is set) |
 | **`Ctrl+T`** | Toggle checkbox `[ ]` <-> `[x]` on current line |
 | **`Alt+B`** | Insert Bold markers (`**...**`) or wrap selection |
+| **`Alt+*` / `Alt+_`** | Insert Italic markers (`*...*`) or wrap selection |
+| **`Alt+C` / ``Alt+` ``** | Insert Inline Code markers (`` `...` ``) or wrap selection |
+| **`Alt+S` / `Alt+~`** | Insert Strikethrough markers (`~~...~~`) or wrap selection |
+| **`Alt+#` / `Alt+0` / `Alt+1`–`5`** | Cycle ATX heading level (`Alt+#` / `Alt+0`) or toggle H1–H5 directly |
 | **`Ctrl+A` / `Home`** | Jump to beginning of line |
 | **`Ctrl+E` / `End`** | Jump to end of line |
 | **`Ctrl+←` / `Ctrl+→`** | Jump backward / forward by one word |
@@ -382,8 +391,8 @@ md2epub -q -o release/handbook.epub handbook.md
 | **`Ctrl+H` / `Backspace`** | Delete character before cursor |
 | **`Ctrl+D` / `Del`** | Delete character under cursor |
 | **`Enter`** | Smart list continuation & auto-indent |
-| **`Tab` / `Alt+}`** | Indent line by 2 spaces |
-| **`Shift+Tab` / `Alt+{`** | Dedent line by 2 spaces |
+| **`Tab` / `Alt+}`** | Indent line or active selection (by `tab_size`); jump to next cell inside pipe tables |
+| **`Shift+Tab` / `Alt+{`** | Unindent line or active selection (by `tab_size`); jump to previous cell inside pipe tables |
 | **`Ins`** | Toggle Insert / Overwrite mode (steady block vs. steady underscore cursor) |
 
 ---
@@ -493,8 +502,12 @@ mde/
 │   └── md2epub.1       # UNIX man page for EPUB converter
 ├── src/
 │   ├── version.h       # Centralized name, version, and build date
+│   ├── backup.h / .c   # Emacs-style ~ backups and #file# autosave/recovery
 │   ├── buffer.h / .c   # Text buffer with UTF-8 & dynamic reallocation
-│   ├── editor.h / .c   # Editor state, auto line break, selection & Markdown helpers
+│   ├── config.h / .c   # Persistent user preferences (~/.config/mde/config)
+│   ├── editor.h / .c   # Editor state, auto line break, smart reflow & Markdown helpers
+│   ├── editor_link.c   # Hypertext file link & footnote navigation
+│   ├── editor_search.c # Case-insensitive, case-sensitive & POSIX ERE regex search/replace
 │   ├── epub.h          # Native EPUB2/EPUB3 converter API
 │   ├── export.h / .c   # Export dispatcher (HTML, XML, EPUB, LaTeX, Man)
 │   ├── export_epub.c   # Native C11 EPUB 2/3 builder using libzip
@@ -506,13 +519,13 @@ mde/
 │   ├── markdown.h / .c # Markdown lexer, AST spans & block/inline tokenizer
 │   ├── renderer.h / .c # Formatted preview renderer with synchronized line mapping
 │   ├── theme.h / .c    # 256-color & 16-color ncurses palette & token styles
-│   ├── ui.h / .c       # Screen layout, column ruler, file dialog & status bar
-│   ├── ui_dialog_metadata.c # Interactive document & book metadata editor modal
+│   ├── ui.h / .c       # Screen layout, column ruler, 5-row hints & status bar
+│   ├── ui_dialog_*.c   # Modals: Help (3-tab), Settings, Metadata, Export, File, Outline, Stats
 │   ├── undo.h / .c     # Multi-level undo & redo action stacks
 │   ├── utf8.h / .c     # UTF-8 boundary checks, visual column conversions (wcwidth)
-│   └── main.c          # Event loop, CLI parsing, signals, key & mouse dispatch
+│   └── main.c          # Event loop, CLI parsing, bracketed paste, key & mouse dispatch
 └── tests/
-    └── test_runner.c   # Comprehensive C11 unit test suite (576 tests)
+    └── test_runner.c   # Comprehensive C11 unit test suite (746 tests)
 ```
 
 ---
