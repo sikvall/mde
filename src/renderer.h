@@ -24,28 +24,28 @@ extern "C" {
  * @brief A single styled text segment within a rendered display line.
  */
 typedef struct {
-    char *text;         /**< UTF-8 string chunk */
-    size_t text_len;    /**< Length in bytes */
-    attr_t attr;        /**< Ncurses video attributes and color pair */
+	char *text;         /**< UTF-8 string chunk */
+	size_t text_len;    /**< Length in bytes */
+	attr_t attr;        /**< Ncurses video attributes and color pair */
 } RenderChunk;
 
 /**
  * @brief A single rendered line composed of one or more styled chunks.
  */
 typedef struct {
-    RenderChunk *chunks;    /**< Dynamic array of text chunks */
-    size_t chunk_count;     /**< Number of chunks in line */
-    size_t chunk_cap;       /**< Allocated capacity of chunks */
-    size_t source_row;      /**< Mapping back to original buffer row (for sync-scroll) */
+	RenderChunk *chunks;    /**< Dynamic array of text chunks */
+	size_t chunk_count;     /**< Number of chunks in line */
+	size_t chunk_cap;       /**< Allocated capacity of chunks */
+	size_t source_row;      /**< Mapping back to original buffer row (for sync-scroll) */
 } RenderedLine;
 
 /**
  * @brief A collection of rendered lines representing the preview document.
  */
 typedef struct {
-    RenderedLine *lines;    /**< Dynamic array of rendered lines */
-    size_t count;           /**< Number of rendered lines */
-    size_t cap;             /**< Allocated capacity */
+	RenderedLine *lines;    /**< Dynamic array of rendered lines */
+	size_t count;           /**< Number of rendered lines */
+	size_t cap;             /**< Allocated capacity */
 } RenderedDoc;
 
 /**
@@ -110,4 +110,4 @@ int renderer_get_cursor_vcol(const Buffer *buf, const RenderedDoc *doc, size_t r
 }
 #endif
 
-#endif // MDE_RENDERER_H
+#endif /* MDE_RENDERER_H */

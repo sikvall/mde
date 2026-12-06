@@ -17,7 +17,7 @@
 │  10 │ ```                                    │   └──                                        │
 │   ~ │                                        │                                              │
 ├─────┴────────────────────────────────────────┴──────────────────────────────────────────────┤
-│ [ SPLIT ]  demo.md [*]                    INS | W:78 | Ln 1, Col 1 | 38 words | UTF-8       │
+│ [ SPLIT ]  demo.md [*]                    INS | W:68 | Ln 1, Col 1 | 38 words | UTF-8       │
 │  ^G Help      ^O Write Out ^W Where Is  ^K Cut       ^T Task      ^C Location               │
 │  ^X Exit      ^R Read File ^S Save      ^U Paste     ^/ Go Line   F2 View                   │
 └─────────────────────────────────────────────────────────────────────────────────────────────┘
@@ -36,11 +36,11 @@
   - **Prominent Active Markers**: Syntax markers (`#`, `**`, `*`, `` ` ``, `~~`, `[ ]`, `[x]`, `>`) on the active line are highlighted vibrantly in bold accent color so you can clearly see and edit Markdown delimiters.
   - **Column Ruler**: A top-aligned ruler displaying ticks (`·`), 5-column markers (`+`), 10-column tens numbers, a dynamic wrap guide (`┆`) at the active line break column, and an interactive cursor column pointer (`▼`).
 - **Three Line Wrap Modes (Default: Soft Wrap)**:
-  - **Soft Line Wraps (`WRAP_MODE_SOFT`, Default)**: Responsive visual soft-wrapping in the editor pane without inserting physical newlines (`\n`) into the buffer. Lines wrap neatly at word boundaries (or UTF-8 character boundaries) with subtle gutter continuation markers (`·`), keeping cursor navigation fluid across visual sublines (`↑`/`↓`) and mouse clicks. Horizontal scrolling is disabled so lines remain completely visible.
-  - **Hard Line Wraps (`WRAP_MODE_HARD`)**: Automatically breaks lines at word boundaries by inserting physical `\n` when typing past the configured column limit (default 78), stripping break whitespace and moving the wrapped word and cursor seamlessly onto the next line while preserving indentation and Markdown blockquote (`> `) prefixes. Falls back to a UTF-8 boundary break for unbroken tokens exceeding the limit.
+  - **Hard Line Wraps (`WRAP_MODE_HARD`, Default at 68 cols)**: Automatically breaks lines at word boundaries by inserting physical `\n` when typing past the configured column limit (default 68), stripping break whitespace and moving the wrapped word and cursor seamlessly onto the next line while preserving indentation and Markdown blockquote (`> `) prefixes. Falls back to a UTF-8 boundary break for unbroken tokens exceeding the limit.
+  - **Soft Line Wraps (`WRAP_MODE_SOFT`)**: Responsive visual soft-wrapping in the editor pane without inserting physical newlines (`\n`) into the buffer. Lines wrap neatly at word boundaries (or UTF-8 character boundaries) with subtle gutter continuation markers (`·`), keeping cursor navigation fluid across visual sublines (`↑`/`↓`) and mouse clicks. Horizontal scrolling is disabled so lines remain completely visible.
   - **No Line Wraps (`WRAP_MODE_OFF`)**: Disables line wrapping; lines extend horizontally across the buffer with horizontal scrolling (`scroll_col`).
-  - Press **`F4` / `Alt+L`** inside the editor to cycle between **Soft**, **Hard (78)**, and **Off** wrap modes, or pass **`-w <soft|hard|off|20-255>`** / **`--wrap=<soft|hard|off|20-255>`** on the command line.
-  - The active setting is displayed on the status bar (`W:SOFT`, `W:78`, or `W:OFF`), and the ruler dynamic wrap guide (`┆`) is rendered in Hard wrap mode.
+  - Press **`F4` / `Alt+L`** inside the editor to cycle between **Hard (68)**, **Off**, and **Soft** wrap modes, or pass **`-w <soft|hard|off|20-255>`** / **`--wrap=<soft|hard|off|20-255>`** on the command line.
+  - The active setting is displayed on the status bar (`W:68`, `W:SOFT`, or `W:OFF`), and the ruler dynamic wrap guide (`┆`) is rendered in Hard wrap mode.
 - **Interactive File Dialogue (`Ctrl+R` Read / Open, `Ctrl+O` Write Out / Save As)**:
   - Browse directories and files visually with directory navigation (`..` parent, subdirectories).
   - Shows file names, directories with `<DIR>`, and file sizes formatted in B, KB, or MB.
@@ -353,7 +353,7 @@ md2epub -q -o release/handbook.epub handbook.md
 | **`M-M` / `F11` / `^]`** | Jump to matching bracket `()`, `[]`, `{}`, `<>`, or delimiter pair (`**`, `~~`, `` ` ``, ```` ``` ````; also `Alt+]`) |
 | **`F10` / `F12` / `Alt+K`** | Toggle bottom shortcut hint rows (hide / show) |
 | **`F2` / `Alt+P`** | Cycle View Modes (**Split** → **In-Place** → **Preview**) |
-| **`F4` / `Alt+L`** | Cycle wrap modes (**Soft** → **Hard (78)** → **Off**) |
+| **`F4` / `Alt+L`** | Cycle wrap modes (**Hard (68)** → **Off** → **Soft**) |
 | **`Ctrl+L`** | Refresh / redraw screen |
 | **`Ctrl+W`** | Where Is — Search forward for text |
 | **`Ctrl+Q`** | Where Was — Search backward for text |
@@ -455,7 +455,7 @@ sudo make uninstall        # Remove installed files
 ## Usage
 
 ```bash
-# Open an existing Markdown document (default 78-column auto line break)
+# Open an existing Markdown document (default 68-column auto line break)
 mde notes.md
 
 # Open with a custom automatic line break at 100 columns

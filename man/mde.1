@@ -10,7 +10,7 @@ is a specialized terminal text editor written in C11 and ncursesw, designed for
 editing and reading Markdown (\fI.md\fR) documents.
 It supports real-time dual-pane split preview, in-place rich syntax styling,
 fullscreen rendered editing, an active line column ruler with dynamic wrap guide,
-automatic line breaking (default 78 columns, configurable 20\-255 or off),
+automatic line breaking (default 68 columns, configurable 20\-255 or off),
 persistent bottom shortcut key hint rows, an interactive directory and file
 dialogue, selection and OSC 52 clipboard integration, task checkboxes, smart
 list continuation, and multi-level undo/redo.
@@ -26,7 +26,7 @@ description, build date/time, author, and maintainer), then exit.
 .BR \-w " " \fISPEC\fR ", " \-\-wrap " " \fISPEC\fR ", " \-\-wrap=\fISPEC\fR
 Set the line wrapping mode or column limit at startup.
 \fISPEC\fR may be \fBsoft\fR (default visual soft-wrapping without physical newlines),
-\fBhard\fR (automatic line breaking at column limit, default 78), \fBoff\fR (or \fBnone\fR /
+\fBhard\fR (automatic line breaking at column limit, default 68), \fBoff\fR (or \fBnone\fR /
 \fB0\fR) to disable wrapping, or an integer between \fB20\fR and \fB255\fR for hard wrapping.
 Defaults to \fBsoft\fR.
 .SH VIEW MODES
@@ -55,7 +55,7 @@ clicks. Horizontal scrolling is disabled so all text is immediately visible.
 .TP
 .B Hard Line Wraps
 Lines are automatically broken at word boundaries by inserting a physical newline
-character when typing past the configured column limit (default \fB78\fR).
+character when typing past the configured column limit (default \fB68\fR).
 Leading indentation and Markdown blockquote (\fB> \fR) prefixes are preserved on
 continuation lines, and unbroken tokens longer than the limit are broken on a
 valid UTF-8 character boundary.
@@ -64,10 +64,10 @@ valid UTF-8 character boundary.
 Disables line wrapping completely. Long lines extend horizontally across the buffer
 with horizontal viewport scrolling.
 .PP
-The active wrap mode is indicated on the status bar (\fBW:SOFT\fR, \fBW:78\fR,
+The active wrap mode is indicated on the status bar (\fBW:SOFT\fR, \fBW:68\fR,
 or \fBW:OFF\fR). In Hard wrap mode, a vertical guide (\fB┆\fR) is rendered on
 the column ruler. Press \fBF4\fR or \fBAlt+L\fR at any time to cycle between
-\fBSoft\fR, \fBHard\fR (78 columns), and \fBOff\fR.
+\fBHard\fR (68 columns, default), \fBOff\fR, and \fBSoft\fR.
 .PP
 Press \fBM-q\fR (\fBAlt+Q\fR) or \fBAlt+J\fR to reflow the current paragraph, list
 item, blockquote, footnote definition, Markdown table, or active selection: when
@@ -148,8 +148,8 @@ editing screen area (persisted in configuration).
 Cycle view modes: Split View, In-Place Rich View, Fullscreen Rendered View.
 .TP
 .BR F4 " or " Alt+L
-Cycle line wrap modes: \fBSoft\fR (default visual wrapping) \(-> \fBHard\fR (automatic
-line breaks at column 78) \(-> \fBOff\fR (no wrapping).
+Cycle line wrap modes: \fBHard\fR (default, automatic
+line breaks at column 68) \(-> \fBOff\fR (no wrapping) \(-> \fBSoft\fR (visual wrapping).
 .TP
 .B Ctrl+L
 Refresh and redraw the screen.
@@ -329,7 +329,7 @@ Preview any exported manual directly in the terminal with:
 .RE
 .SH EXAMPLES
 .TP
-Open or create a Markdown document with default 78-column automatic line break:
+Open or create a Markdown document with default 68-column automatic line break:
 .B mde notes.md
 .TP
 Edit with a custom 100-column automatic line break:

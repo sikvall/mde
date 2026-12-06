@@ -20,7 +20,7 @@ extern "C" {
  */
 void draw_box_hrule(WINDOW *win, int y, int width);
 void calc_file_dialog_geom(int rows, int cols,
-                           int *out_h, int *out_w, int *out_y, int *out_x);
+						   int *out_h, int *out_w, int *out_y, int *out_x);
 size_t read_utf8_input(WINDOW *win, int first_ch, char *out_seq, size_t cap);
 
 /**
@@ -32,4 +32,4 @@ void update_cursor_shape(bool insert_mode);
 }
 #endif
 
-#endif // MDE_UI_INTERNAL_H
+#endif /* MDE_UI_INTERNAL_H */

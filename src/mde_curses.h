@@ -16,4 +16,4 @@
 #include <ncursesw/curses.h>
 #endif
 
-#endif // MDE_CURSES_H
+#endif /* MDE_CURSES_H */

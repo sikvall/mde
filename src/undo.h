@@ -22,31 +22,31 @@ extern "C" {
  * @brief Discrete mutation action types recorded in the history stack.
  */
 typedef enum {
-    ACTION_INSERT_TEXT,  /**< Text was inserted at (row, col) */
-    ACTION_DELETE_TEXT,  /**< Text was removed from (row, col) */
-    ACTION_SPLIT_LINE,   /**< Line was split at (row, col) via Enter */
-    ACTION_JOIN_LINE     /**< Line row was merged with row+1 */
+	ACTION_INSERT_TEXT,  /**< Text was inserted at (row, col) */
+	ACTION_DELETE_TEXT,  /**< Text was removed from (row, col) */
+	ACTION_SPLIT_LINE,   /**< Line was split at (row, col) via Enter */
+	ACTION_JOIN_LINE     /**< Line row was merged with row+1 */
 } ActionType;
 
 /**
  * @brief A single recorded mutation action.
  */
 typedef struct {
-    ActionType type;     /**< Type of mutation */
-    size_t row;          /**< 0-indexed row coordinate */
-    size_t col;          /**< Byte offset coordinate */
-    char *text;          /**< Copied text payload (for insert/delete) */
-    size_t text_len;     /**< Length of payload in bytes */
-    uint64_t group_id;   /**< Batch identifier for atomic multi-keystroke undo */
+	ActionType type;     /**< Type of mutation */
+	size_t row;          /**< 0-indexed row coordinate */
+	size_t col;          /**< Byte offset coordinate */
+	char *text;          /**< Copied text payload (for insert/delete) */
+	size_t text_len;     /**< Length of payload in bytes */
+	uint64_t group_id;   /**< Batch identifier for atomic multi-keystroke undo */
 } UndoAction;
 
 /**
  * @brief Dynamic array stack representing the undo or redo history.
  */
 typedef struct {
-    UndoAction *actions; /**< Array of recorded actions */
-    size_t count;        /**< Number of actions currently on the stack */
-    size_t cap;          /**< Allocated capacity of the array */
+	UndoAction *actions; /**< Array of recorded actions */
+	size_t count;        /**< Number of actions currently on the stack */
+	size_t cap;          /**< Allocated capacity of the array */
 } UndoStack;
 
 /**
@@ -80,7 +80,7 @@ void undo_stack_clear(UndoStack *stack);
  * @return true on success, false on allocation failure.
  */
 bool undo_stack_push(UndoStack *stack, ActionType type, size_t row, size_t col,
-                     const char *text, size_t text_len, uint64_t group_id);
+					 const char *text, size_t text_len, uint64_t group_id);
 
 /**
  * @brief Pop the top action from the stack.
@@ -109,4 +109,4 @@ bool undo_stack_is_empty(const UndoStack *stack);
 }
 #endif
 
-#endif // MDE_UNDO_H
+#endif /* MDE_UNDO_H */

@@ -95,4 +95,4 @@ bool utf8_is_boundary(const char *str, size_t byte_offset, size_t max_len);
 }
 #endif
 
-#endif // MDE_UTF8_H
+#endif /* MDE_UTF8_H */

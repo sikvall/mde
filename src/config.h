@@ -21,12 +21,12 @@ extern "C" {
  * @brief User configuration settings.
  */
 typedef struct {
-    int wrap_col;          /**< Hard-wrap right margin column limit (default 78) */
-    WrapMode wrap_mode;    /**< Line wrap mode (WRAP_MODE_SOFT, WRAP_MODE_HARD, WRAP_MODE_OFF) */
-    int tab_size;          /**< Tab expansion visual width in spaces */
-    bool make_backup;      /**< Whether to generate Emacs-style backup files (~) */
-    int view_mode;         /**< Initial editor view mode (0=Editor, 1=Split, 2=Preview) */
-    bool show_keybindings; /**< Whether bottom shortcut hint rows are displayed */
+	int wrap_col;          /**< Hard-wrap right margin column limit (default 68) */
+	WrapMode wrap_mode;    /**< Line wrap mode (WRAP_MODE_SOFT, WRAP_MODE_HARD, WRAP_MODE_OFF) */
+	int tab_size;          /**< Tab expansion visual width in spaces */
+	bool make_backup;      /**< Whether to generate Emacs-style backup files (~) */
+	int view_mode;         /**< Initial editor view mode (0=Editor, 1=Split, 2=Preview) */
+	bool show_keybindings; /**< Whether bottom shortcut hint rows are displayed */
 } MdeConfig;
 
 /**
@@ -56,4 +56,4 @@ bool config_save(const MdeConfig *cfg);
 }
 #endif
 
-#endif // MDE_CONFIG_H
+#endif /* MDE_CONFIG_H */

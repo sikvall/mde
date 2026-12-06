@@ -21,21 +21,21 @@ extern "C" {
  * @brief Supported export target formats.
  */
 typedef enum {
-    EXPORT_HTML = 0,       /**< HTML5 web document (.html) */
-    EXPORT_XML,            /**< Structured XML / DocBook 5 (.xml) */
-    EXPORT_EPUB,           /**< EPUB 3 e-book (.epub) */
-    EXPORT_LATEX,          /**< LaTeX document (.tex) */
-    EXPORT_MAN,            /**< UNIX/Linux manual page (.1) */
-    EXPORT_FORMAT_COUNT    /**< Sentinel count of export formats */
+	EXPORT_HTML = 0,       /**< HTML5 web document (.html) */
+	EXPORT_XML,            /**< Structured XML / DocBook 5 (.xml) */
+	EXPORT_EPUB,           /**< EPUB 3 e-book (.epub) */
+	EXPORT_LATEX,          /**< LaTeX document (.tex) */
+	EXPORT_MAN,            /**< UNIX/Linux manual page (.1) */
+	EXPORT_FORMAT_COUNT    /**< Sentinel count of export formats */
 } ExportFormat;
 
 /**
  * @brief Export backend engine selection.
  */
 typedef enum {
-    EXPORT_ENGINE_AUTO = 0, /**< Prefer native built-in converters where available; fall back to pandoc */
-    EXPORT_ENGINE_BUILTIN,  /**< Force built-in C11 exporter */
-    EXPORT_ENGINE_PANDOC    /**< Force pandoc external converter */
+	EXPORT_ENGINE_AUTO = 0, /**< Prefer native built-in converters where available; fall back to pandoc */
+	EXPORT_ENGINE_BUILTIN,  /**< Force built-in C11 exporter */
+	EXPORT_ENGINE_PANDOC    /**< Force pandoc external converter */
 } ExportEngine;
 
 /**
@@ -101,8 +101,8 @@ size_t export_count_linked_files(const Buffer *buf);
  * @return true on success, false on failure.
  */
 bool export_document(const Buffer *buf, ExportFormat fmt, const char *out_path,
-                     ExportEngine engine, char *out_engine_used, size_t engine_cap,
-                     char *err_msg, size_t err_cap);
+					 ExportEngine engine, char *out_engine_used, size_t engine_cap,
+					 char *err_msg, size_t err_cap);
 
 /**
  * @brief Extended export function allowing explicit control over linked-file inclusion.
@@ -120,12 +120,12 @@ bool export_document(const Buffer *buf, ExportFormat fmt, const char *out_path,
  * @return true on success, false on failure.
  */
 bool export_document_ex(const Buffer *buf, ExportFormat fmt, const char *out_path,
-                        ExportEngine engine, bool include_linked, size_t *out_linked_count,
-                        char *out_engine_used, size_t engine_cap,
-                        char *err_msg, size_t err_cap);
+						ExportEngine engine, bool include_linked, size_t *out_linked_count,
+						char *out_engine_used, size_t engine_cap,
+						char *err_msg, size_t err_cap);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif // MDE_EXPORT_H
+#endif /* MDE_EXPORT_H */

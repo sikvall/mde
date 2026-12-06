@@ -10,6 +10,7 @@
 #define MDE_BACKUP_H
 
 #include <stdbool.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -48,8 +49,18 @@ bool backup_create_autosave(const char *file_path, const void *buf_ptr);
  */
 bool backup_remove_autosave(const char *file_path);
 
+/**
+ * @brief Check whether a newer autosave recovery file (#filename#) exists for file_path.
+ *
+ * @param file_path Target file path.
+ * @param out_as_path Optional buffer receiving the autosave file path.
+ * @param cap Capacity of out_as_path.
+ * @return true if a valid recovery file exists (and is at least as new as file_path).
+ */
+bool backup_has_autosave(const char *file_path, char *out_as_path, size_t cap);
+
 #ifdef __cplusplus
 }
 #endif
 
-#endif // MDE_BACKUP_H
+#endif /* MDE_BACKUP_H */

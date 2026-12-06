@@ -23,26 +23,26 @@ extern "C" {
  * @brief A single line of text stored with its byte length and allocated capacity.
  */
 typedef struct {
-    char *chars;         /**< Null-terminated character string */
-    size_t len;          /**< Length in bytes (excluding null terminator) */
-    size_t cap;          /**< Allocated buffer capacity in bytes */
+	char *chars;         /**< Null-terminated character string */
+	size_t len;          /**< Length in bytes (excluding null terminator) */
+	size_t cap;          /**< Allocated buffer capacity in bytes */
 } Line;
 
 /**
  * @brief The complete document text buffer.
  */
 typedef struct {
-    Line *lines;                 /**< Dynamic array of lines */
-    size_t count;                /**< Current line count (at least 1) */
-    size_t cap;                  /**< Capacity of lines array */
-    char *file_path;             /**< Absolute or relative path to file */
-    bool is_dirty;               /**< Unsaved changes flag */
-    UndoStack undo_stack;        /**< Undo history */
-    UndoStack redo_stack;        /**< Redo history */
-    uint64_t current_group_id;   /**< Current batch keystroke group ID */
-    size_t saved_undo_depth;     /**< Undo stack depth at last load/save */
-    bool saved_depth_valid;      /**< False if undo history branched past saved state */
-    bool has_crlf_endings;       /**< True if source file uses CR+LF line endings */
+	Line *lines;                 /**< Dynamic array of lines */
+	size_t count;                /**< Current line count (at least 1) */
+	size_t cap;                  /**< Capacity of lines array */
+	char *file_path;             /**< Absolute or relative path to file */
+	bool is_dirty;               /**< Unsaved changes flag */
+	UndoStack undo_stack;        /**< Undo history */
+	UndoStack redo_stack;        /**< Redo history */
+	uint64_t current_group_id;   /**< Current batch keystroke group ID */
+	size_t saved_undo_depth;     /**< Undo stack depth at last load/save */
+	bool saved_depth_valid;      /**< False if undo history branched past saved state */
+	bool has_crlf_endings;       /**< True if source file uses CR+LF line endings */
 } Buffer;
 
 /**
@@ -126,7 +126,7 @@ size_t buffer_word_count(const Buffer *buf);
  * @return true on success.
  */
 bool buffer_insert_string(Buffer *buf, size_t row, size_t col,
-                          const char *str, size_t len, uint64_t group);
+						  const char *str, size_t len, uint64_t group);
 
 /**
  * @brief Delete a range of bytes on a line starting at col.
@@ -139,7 +139,7 @@ bool buffer_insert_string(Buffer *buf, size_t row, size_t col,
  * @return true on success.
  */
 bool buffer_delete_range(Buffer *buf, size_t row, size_t col,
-                         size_t byte_len, uint64_t group);
+						 size_t byte_len, uint64_t group);
 
 /**
  * @brief Split a line into two lines at col (simulates Enter key).
@@ -173,7 +173,7 @@ bool buffer_join_lines(Buffer *buf, size_t row, uint64_t group);
  * @return true on success.
  */
 bool buffer_replace_line(Buffer *buf, size_t row, const char *new_str,
-                         size_t new_len, uint64_t group);
+						 size_t new_len, uint64_t group);
 
 /**
  * @brief Delete the character preceding cursor position (simulates Backspace).
@@ -230,4 +230,4 @@ uint64_t buffer_next_group(Buffer *buf);
 }
 #endif
 
-#endif // MDE_BUFFER_H
+#endif /* MDE_BUFFER_H */

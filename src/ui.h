@@ -86,17 +86,17 @@ bool ui_show_outline(Editor *ed);
  * @brief Document and selection metrics container.
  */
 typedef struct {
-    size_t total_lines;           /**< Total number of lines in buffer */
-    size_t total_words;           /**< Total words in buffer */
-    size_t total_chars;           /**< Total bytes/characters including newlines */
-    size_t total_chars_no_spaces; /**< Characters excluding whitespace */
-    bool has_selection;           /**< True if an active selection exists */
-    size_t sel_lines;             /**< Number of lines spanned by selection */
-    size_t sel_words;             /**< Words inside selection */
-    size_t sel_chars;             /**< Total characters in selection */
-    size_t sel_chars_no_spaces;   /**< Non-whitespace characters in selection */
-    int read_time_min;            /**< Estimated reading minutes (200 wpm) */
-    int read_time_sec;            /**< Estimated reading seconds remainder */
+	size_t total_lines;           /**< Total number of lines in buffer */
+	size_t total_words;           /**< Total words in buffer */
+	size_t total_chars;           /**< Total bytes/characters including newlines */
+	size_t total_chars_no_spaces; /**< Characters excluding whitespace */
+	bool has_selection;           /**< True if an active selection exists */
+	size_t sel_lines;             /**< Number of lines spanned by selection */
+	size_t sel_words;             /**< Words inside selection */
+	size_t sel_chars;             /**< Total characters in selection */
+	size_t sel_chars_no_spaces;   /**< Non-whitespace characters in selection */
+	int read_time_min;            /**< Estimated reading minutes (200 wpm) */
+	int read_time_sec;            /**< Estimated reading seconds remainder */
 } DocumentStats;
 
 /**
@@ -130,6 +130,15 @@ int ui_confirm_unsaved(Editor *ed, const char *action_desc);
 int ui_confirm_quit(Editor *ed);
 
 /**
+ * @brief Prompt the user when an autosave recovery file (#filename#) exists.
+ *
+ * @param ed Pointer to the Editor instance.
+ * @param file_path Target file path being opened.
+ * @return 1 to Recover autosave, 0 to Discard autosave, -1 to Ignore (leave autosave on disk).
+ */
+int ui_confirm_recover(Editor *ed, const char *file_path);
+
+/**
  * @brief Check whether a filesystem path already exists and whether it is a directory.
  *
  * @param path Path to inspect.
@@ -151,9 +160,9 @@ bool ui_confirm_overwrite(Editor *ed, const char *path);
  * @brief File dialog operation mode.
  */
 typedef enum {
-    FILE_DIALOG_OPEN,    /**< Select an existing file to open */
-    FILE_DIALOG_SAVE_AS, /**< Choose directory and filename to save buffer */
-    FILE_DIALOG_LINK     /**< Choose or type a file path to insert as a Markdown hyperlink */
+	FILE_DIALOG_OPEN,    /**< Select an existing file to open */
+	FILE_DIALOG_SAVE_AS, /**< Choose directory and filename to save buffer */
+	FILE_DIALOG_LINK     /**< Choose or type a file path to insert as a Markdown hyperlink */
 } FileDialogMode;
 
 /**
@@ -171,14 +180,15 @@ bool ui_file_dialog(Editor *ed, FileDialogMode mode, char *out_path, size_t max_
  * @brief Determine number of shortcut hint rows to render at the bottom of the screen.
  *
  * @param screen_rows Screen height in rows.
- * @return 2 on standard displays (e.g. 24 rows), 3 on taller displays (>= 28 rows), 1 on minimal screens.
+ * @return Up to 5 hint rows on standard displays (>= 24 rows), scaling down gracefully on smaller screens.
  */
 int ui_get_shortcut_hint_rows(int screen_rows);
 
 /**
- * @brief Display a centered popup dialog with two overlay tabs:
+ * @brief Display a centered popup dialog with three overlay tabs:
  *        Tab 1: Editor cheatsheet (keys, shortcuts, navigation).
  *        Tab 2: Markdown syntax guide (all Markdown constructs and tips).
+ *        Tab 3: User guide (step-by-step instructions on using mde).
  * @param ed Pointer to the Editor instance.
  */
 void ui_show_help(Editor *ed);
@@ -200,8 +210,16 @@ bool ui_export_menu(Editor *ed);
  */
 bool ui_dialog_metadata(Editor *ed);
 
+/**
+ * @brief Display an interactive modal dialog for editor settings (wrap, tab size, backup, search).
+ *
+ * @param ed Pointer to Editor instance.
+ * @return true if settings were saved, false if cancelled.
+ */
+bool ui_dialog_settings(Editor *ed);
+
 #ifdef __cplusplus
 }
 #endif
 
-#endif // MDE_UI_H
+#endif /* MDE_UI_H */

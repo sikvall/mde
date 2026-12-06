@@ -27,98 +27,107 @@ extern "C" {
 #define MDE_WRAP_COL_OFF     0
 #define MDE_WRAP_COL_MIN     20
 #define MDE_WRAP_COL_MAX     255
-#define MDE_WRAP_COL_DEFAULT 78
-#define MDE_LINK_HISTORY_MAX 64
+#define MDE_WRAP_COL_DEFAULT     68
+#define MDE_LINK_HISTORY_MAX     64
+#define MDE_AUTOSAVE_INTERVAL_MS 15000
+#define MDE_TAB_SIZE_MIN         1
+#define MDE_TAB_SIZE_MAX         8
+#define MDE_TAB_SIZE_DEFAULT     2
 
 /**
  * @brief Saved location entry for hypertext link navigation history.
  */
 typedef struct {
-    char *file_path;             /**< Heap-allocated path of previously visited file */
-    size_t cursor_row;           /**< Saved 0-indexed row */
-    size_t cursor_col;           /**< Saved byte column offset */
+	char *file_path;             /**< Heap-allocated path of previously visited file */
+	size_t cursor_row;           /**< Saved 0-indexed row */
+	size_t cursor_col;           /**< Saved byte column offset */
 } LinkHistoryEntry;
 
 /**
  * @brief Operating view modes.
  */
 typedef enum {
-    VIEW_SPLIT = 0,   /**< Dual-pane: Editor left, Preview right */
-    VIEW_INPLACE,     /**< Fullscreen editor with rich in-place syntax highlighting */
-    VIEW_PREVIEW      /**< Fullscreen rendered markdown reader */
+	VIEW_SPLIT = 0,   /**< Dual-pane: Editor left, Preview right */
+	VIEW_INPLACE,     /**< Fullscreen editor with rich in-place syntax highlighting */
+	VIEW_PREVIEW      /**< Fullscreen rendered markdown reader */
 } ViewMode;
 
 /**
  * @brief Line wrapping operating modes.
  */
 typedef enum {
-    WRAP_MODE_SOFT = 0, /**< Responsive visual soft-wrapping; no physical newlines inserted (default) */
-    WRAP_MODE_HARD = 1, /**< Automatic hard line breaking on typing at wrap_col */
-    WRAP_MODE_OFF  = 2  /**< No line wrapping; lines scroll horizontally */
+	WRAP_MODE_SOFT = 0, /**< Responsive visual soft-wrapping; no physical newlines inserted */
+	WRAP_MODE_HARD = 1, /**< Automatic hard line breaking on typing at wrap_col (default) */
+	WRAP_MODE_OFF  = 2  /**< No line wrapping; lines scroll horizontally */
 } WrapMode;
 
 /**
  * @brief Master editor instance state.
  */
 typedef struct {
-    Buffer buffer;               /**< Underlying document buffer */
-    RenderedDoc rendered_doc;    /**< Cached rendered preview document */
-    bool rendered_dirty;         /**< Dirty flag indicating preview needs refresh */
-    size_t rendered_view_start;  /**< Buffer row of first rendered line in view-bound mode */
-    size_t rendered_view_end;    /**< Buffer row of last rendered line in view-bound mode */
+	Buffer buffer;               /**< Underlying document buffer */
+	RenderedDoc rendered_doc;    /**< Cached rendered preview document */
+	bool rendered_dirty;         /**< Dirty flag indicating preview needs refresh */
+	size_t rendered_view_start;  /**< Buffer row of first rendered line in view-bound mode */
+	size_t rendered_view_end;    /**< Buffer row of last rendered line in view-bound mode */
 
-    ViewMode view_mode;          /**< Current active view mode */
-    bool insert_mode;            /**< Insert mode active (true, default) vs Overwrite mode (false) */
-    WrapMode wrap_mode;          /**< Line wrap mode (WRAP_MODE_SOFT, WRAP_MODE_HARD, WRAP_MODE_OFF) */
-    int wrap_col;                /**< Auto line break column (20-255, or 0 = off; default 78) */
+	ViewMode view_mode;          /**< Current active view mode */
+	bool insert_mode;            /**< Insert mode active (true, default) vs Overwrite mode (false) */
+	WrapMode wrap_mode;          /**< Line wrap mode (WRAP_MODE_SOFT, WRAP_MODE_HARD, WRAP_MODE_OFF) */
+	int wrap_col;                /**< Auto line break column (20-255, or 0 = off; default 68) */
+	int tab_size;                /**< Indentation width in spaces (1-8; default 2) */
+	bool make_backup;            /**< Create Emacs-style ~ backup before first overwrite */
 
-    // Cursor position in buffer
-    size_t cursor_row;           /**< 0-indexed line index */
-    size_t cursor_col;           /**< Byte offset within current line */
-    int target_visual_col;       /**< Preferred visual screen column for up/down navigation */
+	/* Cursor position in buffer */
+	size_t cursor_row;           /**< 0-indexed line index */
+	size_t cursor_col;           /**< Byte offset within current line */
+	int target_visual_col;       /**< Preferred visual screen column for up/down navigation */
 
-    // Viewport scrolling
-    size_t scroll_row;           /**< First visible line in editor pane */
-    size_t scroll_col;           /**< Horizontal scroll offset in visual columns */
-    size_t preview_scroll_row;   /**< First visible line in preview pane */
+	/* Viewport scrolling */
+	size_t scroll_row;           /**< First visible line in editor pane */
+	size_t scroll_col;           /**< Horizontal scroll offset in visual columns */
+	size_t preview_scroll_row;   /**< First visible line in preview pane */
 
-    // Window dimensions
-    int screen_rows;             /**< Total terminal screen rows */
-    int screen_cols;             /**< Total terminal screen columns */
-    int editor_width;            /**< Width of editor pane in columns */
-    int preview_width;           /**< Width of preview pane in columns */
-    int view_rows;               /**< Visible text height in viewport lines */
+	/* Window dimensions */
+	int screen_rows;             /**< Total terminal screen rows */
+	int screen_cols;             /**< Total terminal screen columns */
+	int editor_width;            /**< Width of editor pane in columns */
+	int preview_width;           /**< Width of preview pane in columns */
+	int view_rows;               /**< Visible text height in viewport lines */
 
-    // Selection / Mark state
-    bool mark_active;            /**< Flag indicating if selection mark is active */
-    size_t mark_row;             /**< Selection anchor line index */
-    size_t mark_col;             /**< Selection anchor byte offset */
+	/* Selection / Mark state */
+	bool mark_active;            /**< Flag indicating if selection mark is active */
+	size_t mark_row;             /**< Selection anchor line index */
+	size_t mark_col;             /**< Selection anchor byte offset */
 
-    // Clipboard
-    char *clipboard;             /**< Heap-allocated text clipboard */
-    size_t clipboard_len;        /**< Byte length of clipboard contents */
+	/* Clipboard */
+	char *clipboard;             /**< Heap-allocated text clipboard */
+	size_t clipboard_len;        /**< Byte length of clipboard contents */
 
-    // Search state
-    char search_query[128];      /**< Current search query string */
-    bool search_active;          /**< Flag indicating search matches are active */
-    size_t search_match_row;     /**< Row of currently highlighted match */
-    size_t search_match_col;     /**< Column byte offset of match */
-    size_t search_match_len;     /**< Length of match in bytes */
+	/* Search state */
+	char search_query[128];      /**< Current search query string */
+	bool search_active;          /**< Flag indicating search matches are active */
+	bool search_case_sensitive;  /**< Case-sensitive search toggle (default false) */
+	bool search_regex;           /**< POSIX extended regex search toggle (default false) */
+	size_t search_match_row;     /**< Row of currently highlighted match */
+	size_t search_match_col;     /**< Column byte offset of match */
+	size_t search_match_len;     /**< Length of match in bytes */
 
-    // Status message
-    char status_msg[128];        /**< Ephemeral notification message */
-    time_t status_time;          /**< Timestamp when message was posted */
+	/* Status message */
+	char status_msg[128];        /**< Ephemeral notification message */
+	time_t status_time;          /**< Timestamp when message was posted */
 
-    // Keystroke & cursor blink state
-    uint64_t last_key_time;      /**< Monotonic timestamp in ms of the last keypress */
+	/* Keystroke & autosave state */
+	uint64_t last_key_time;      /**< Monotonic timestamp in ms of the last keypress */
+	uint64_t last_autosave_time; /**< Monotonic timestamp in ms of the last autosave write */
 
-    // Hypertext link navigation history
-    LinkHistoryEntry link_history[MDE_LINK_HISTORY_MAX]; /**< Hypertext navigation breadcrumb stack */
-    size_t link_history_count;   /**< Number of history entries currently in stack */
+	/* Hypertext link navigation history */
+	LinkHistoryEntry link_history[MDE_LINK_HISTORY_MAX]; /**< Hypertext navigation breadcrumb stack */
+	size_t link_history_count;   /**< Number of history entries currently in stack */
 
-    bool quit_requested;         /**< Termination flag */
-    bool backup_made;            /**< True if ~ backup was created this session */
-    bool show_keybindings;       /**< Whether bottom shortcut hint rows are visible */
+	bool quit_requested;         /**< Termination flag */
+	bool backup_made;            /**< True if ~ backup was created this session */
+	bool show_keybindings;       /**< Whether bottom shortcut hint rows are visible */
 } Editor;
 
 /**
@@ -267,7 +276,7 @@ bool editor_has_selection(const Editor *ed);
  * @return true if a non-empty selection is active, false otherwise.
  */
 bool editor_get_selection(const Editor *ed, size_t *start_row, size_t *start_col,
-                          size_t *end_row, size_t *end_col);
+						  size_t *end_row, size_t *end_col);
 
 /**
  * @brief Allocate and return a copy of the currently selected text.
@@ -325,6 +334,27 @@ void editor_toggle_checkbox(Editor *ed);
 
 /** @brief Insert paired inline formatting markers (e.g. `**`) or wrap the active selection. */
 void editor_wrap_format(Editor *ed, const char *marker);
+
+/**
+ * @brief Set, toggle, or cycle ATX Markdown heading level on the current line.
+ * @param ed Pointer to Editor.
+ * @param target_level 1-6 to set/toggle that heading level, or 0 to cycle 0->1->...->6->0.
+ */
+void editor_cycle_heading(Editor *ed, int target_level);
+
+/**
+ * @brief Jump cursor to the next or previous cell inside a Markdown pipe table row.
+ * @param ed Pointer to Editor.
+ * @param forward true to jump to next cell (appending a new row at end), false for previous cell.
+ * @return true if cursor was inside a table row and handled, false otherwise.
+ */
+bool editor_table_jump_cell(Editor *ed, bool forward);
+
+/** @brief Persist current editor preferences (wrap, tab_size, backup, hints) to user config. */
+bool editor_save_config(const Editor *ed);
+
+/** @brief Recover an Emacs-style autosave (#file#) into the buffer for file_path. */
+bool editor_recover_autosave(Editor *ed, const char *file_path);
 
 /**
  * @brief Reflow (re-wrap) the Markdown block or active selection around the cursor.
@@ -405,22 +435,22 @@ bool editor_open(Editor *ed, const char *path);
  * @return true on success.
  */
 bool editor_make_relative_path(const char *from_file, const char *to_file,
-                               char *out_rel, size_t out_cap);
+							   char *out_rel, size_t out_cap);
 
 /**
  * @brief Extract the Markdown link target URL and optional `#anchor` under the cursor
  *        (falling back to the first non-image link on the active line).
  */
 bool editor_extract_link_at_cursor(const Editor *ed,
-                                   char *out_url, size_t url_cap,
-                                   char *out_anchor, size_t anchor_cap);
+								   char *out_url, size_t url_cap,
+								   char *out_anchor, size_t anchor_cap);
 
 /**
  * @brief Resolve a local relative/absolute Markdown link target to a normalized absolute path.
  * @return true for local targets, false for external URLs or invalid inputs.
  */
 bool editor_resolve_link_path(const Editor *ed, const char *link_target,
-                              char *out_path, size_t out_cap);
+							  char *out_path, size_t out_cap);
 
 /**
  * @brief Insert a relative Markdown hyperlink `[Label](relative/path)` at the cursor.
@@ -505,7 +535,7 @@ bool editor_search_find_next(Editor *ed, const char *query, bool forward);
  * @return true if a match was found.
  */
 bool editor_search_find_from(Editor *ed, const char *query,
-                             size_t from_row, size_t from_col, bool wrap);
+							 size_t from_row, size_t from_col, bool wrap);
 
 /**
  * @brief Replace the currently highlighted search match with replacement text.
@@ -543,4 +573,4 @@ bool editor_update_front_matter(Editor *ed, const EpubMetadata *meta);
 }
 #endif
 
-#endif // MDE_EDITOR_H
+#endif /* MDE_EDITOR_H */

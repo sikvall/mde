@@ -28,4 +28,4 @@
 #define MDE_MAINTAINER      "Täpp Anders Sikvall <anders@sikvall.se>"
 #define MDE_DESCRIPTION     "Full-screen text-mode Markdown editor"
 
-#endif // MDE_VERSION_H
+#endif /* MDE_VERSION_H */

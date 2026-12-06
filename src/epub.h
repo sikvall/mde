@@ -20,24 +20,24 @@ extern "C" {
  * @brief Target EPUB specification standard version.
  */
 typedef enum {
-    EPUB_VERSION_3 = 3, /**< EPUB 3.3 (default modern e-book standard) */
-    EPUB_VERSION_2 = 2  /**< EPUB 2.0.1 (legacy fallback for older e-readers) */
+	EPUB_VERSION_3 = 3, /**< EPUB 3.3 (default modern e-book standard) */
+	EPUB_VERSION_2 = 2  /**< EPUB 2.0.1 (legacy fallback for older e-readers) */
 } EpubVersion;
 
 /**
  * @brief E-book publication metadata.
  */
 typedef struct {
-    char title[256];          /**< Book title */
-    char author[256];         /**< Primary author / creator */
-    char language[32];        /**< Language code (e.g., "en", "sv", "de") */
-    char identifier[128];     /**< Unique book ID (URN UUID, ISBN, etc.) */
-    char date[64];            /**< Publication date (YYYY-MM-DD) */
-    char publisher[256];      /**< Publisher name */
-    char rights[256];         /**< Copyright / licensing statement */
-    char description[512];    /**< Summary or abstract */
-    char cover_path[PATH_MAX];/**< Path to optional cover image (JPG, PNG, WebP) */
-    char css_path[PATH_MAX];  /**< Path to optional custom CSS stylesheet */
+	char title[256];          /**< Book title */
+	char author[256];         /**< Primary author / creator */
+	char language[32];        /**< Language code (e.g., "en", "sv", "de") */
+	char identifier[128];     /**< Unique book ID (URN UUID, ISBN, etc.) */
+	char date[64];            /**< Publication date (YYYY-MM-DD) */
+	char publisher[256];      /**< Publisher name */
+	char rights[256];         /**< Copyright / licensing statement */
+	char description[512];    /**< Summary or abstract */
+	char cover_path[PATH_MAX];/**< Path to optional cover image (JPG, PNG, WebP) */
+	char css_path[PATH_MAX];  /**< Path to optional custom CSS stylesheet */
 } EpubMetadata;
 
 /**
@@ -54,12 +54,12 @@ typedef void (*EpubProgressCallback)(int current_step, int total_steps, const ch
  * @brief Configuration options for EPUB generation.
  */
 typedef struct {
-    EpubVersion version;        /**< EPUB_VERSION_3 or EPUB_VERSION_2 */
-    EpubMetadata meta;          /**< Explicit metadata (overrides YAML front matter) */
-    bool split_h1;              /**< Split chapters on H1 ('# ') headings (default: true) */
-    bool include_linked;        /**< Recursively discover and bundle linked Markdown files (default: true) */
-    EpubProgressCallback progress_cb; /**< Optional progress reporter callback */
-    void *user_data;            /**< User data passed to progress callback */
+	EpubVersion version;        /**< EPUB_VERSION_3 or EPUB_VERSION_2 */
+	EpubMetadata meta;          /**< Explicit metadata (overrides YAML front matter) */
+	bool split_h1;              /**< Split chapters on H1 ('# ') headings (default: true) */
+	bool include_linked;        /**< Recursively discover and bundle linked Markdown files (default: true) */
+	EpubProgressCallback progress_cb; /**< Optional progress reporter callback */
+	void *user_data;            /**< User data passed to progress callback */
 } EpubOptions;
 
 /**
@@ -94,7 +94,7 @@ bool epub_parse_front_matter(const Buffer *buf, EpubMetadata *meta, size_t *out_
  * @return true on successful export, false on failure.
  */
 bool epub_convert_buffer(const Buffer *buf, const char *out_path, const EpubOptions *opts,
-                         char *err_msg, size_t err_cap);
+						 char *err_msg, size_t err_cap);
 
 /**
  * @brief Convert a Markdown file from disk to an EPUB file (CLI interface).
@@ -107,10 +107,10 @@ bool epub_convert_buffer(const Buffer *buf, const char *out_path, const EpubOpti
  * @return true on successful export, false on failure.
  */
 bool epub_convert_file(const char *in_md_path, const char *out_epub_path, const EpubOptions *opts,
-                       char *err_msg, size_t err_cap);
+					   char *err_msg, size_t err_cap);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif // MDE_EPUB_H
+#endif /* MDE_EPUB_H */
