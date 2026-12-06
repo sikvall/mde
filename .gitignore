@@ -4,6 +4,7 @@ obj/
 /config.log
 /config.status
 mde-*.tar.gz
+mde-*.tgz
 *.epub
 *.tex
 *.aux

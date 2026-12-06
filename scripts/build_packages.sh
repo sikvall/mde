@@ -342,8 +342,9 @@ build_tarball() {
 
     install -m 644 "$SRCDIR_ABS/man/mde.1" "$staging/share/man/man1/mde.1"
     install -m 644 "$SRCDIR_ABS/man/md2epub.1" "$staging/share/man/man1/md2epub.1"
-    install -m 644 "$SRCDIR_ABS/README.md" "$staging/share/doc/mde/README.md"
-    install -m 644 "$SRCDIR_ABS/CHANGELOG.md" "$staging/share/doc/mde/CHANGELOG.md"
+	install -m 644 "$SRCDIR_ABS/README.md" "$staging/share/doc/mde/README.md"
+	install -m 644 "$SRCDIR_ABS/MANUAL.md" "$staging/share/doc/mde/MANUAL.md"
+	install -m 644 "$SRCDIR_ABS/CHANGELOG.md" "$staging/share/doc/mde/CHANGELOG.md"
     install -m 644 "$SRCDIR_ABS/LICENSE.md" "$staging/share/doc/mde/LICENSE.md"
 
     cat > "$staging/install.sh" <<'EOF'
@@ -414,6 +415,227 @@ EOF
     echo "[OK] Built $out_tar"
 }
 
+build_release() {
+    ensure_binaries_built
+
+    local archive_stem staging_root staging out_tgz
+    archive_stem="mde-${VERSION}"
+    staging_root="$BIN_DIR_ABS/${archive_stem}.release.staging"
+    staging="$staging_root/$archive_stem"
+    out_tgz="$BUILDDIR_ABS/${archive_stem}.tgz"
+
+    echo "==> Building release archive ${archive_stem}.tgz..."
+    rm -rf "$staging_root" "$out_tgz" "${out_tgz}.sha256"
+    mkdir -p "$staging/bin" "$staging/share/man/man1" "$staging/share/doc/mde"
+
+    # Binaries
+    install -m 755 "$BIN_DIR_ABS/mde" "$staging/bin/mde"
+    install -m 755 "$BIN_DIR_ABS/md2epub" "$staging/bin/md2epub"
+    strip_if_available "$staging/bin/mde"
+    strip_if_available "$staging/bin/md2epub"
+
+    # Man pages & documentation
+    install -m 644 "$SRCDIR_ABS/man/mde.1" "$staging/share/man/man1/mde.1"
+    install -m 644 "$SRCDIR_ABS/man/md2epub.1" "$staging/share/man/man1/md2epub.1"
+    install -m 644 "$SRCDIR_ABS/README.md" "$staging/share/doc/mde/README.md"
+    install -m 644 "$SRCDIR_ABS/MANUAL.md" "$staging/share/doc/mde/MANUAL.md"
+    install -m 644 "$SRCDIR_ABS/CHANGELOG.md" "$staging/share/doc/mde/CHANGELOG.md"
+    install -m 644 "$SRCDIR_ABS/LICENSE.md" "$staging/share/doc/mde/LICENSE.md"
+    if [ -d "$SRCDIR_ABS/examples" ]; then
+        cp -Rp "$SRCDIR_ABS/examples" "$staging/share/doc/mde/examples"
+    fi
+
+    # Cross-distro Linux install script
+    cat > "$staging/install.sh" <<'EOF'
+#!/bin/sh
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+PREFIX="${PREFIX:-/usr/local}"
+DESTDIR="${DESTDIR:-}"
+VERIFY=1
+
+usage() {
+    cat <<USAGE
+Usage: ./install.sh [OPTIONS]
+
+Install mde, md2epub, man pages, and documentation into standard Linux FHS paths.
+
+Options:
+  --prefix=DIR    Installation prefix (default: /usr/local)
+  --user          Install for current user into \$HOME/.local
+  --destdir=DIR   Staging root directory (for packaging/testing)
+  --no-verify     Skip SHA256SUMS integrity verification before installing
+  -h, --help      Show this help message
+USAGE
+}
+
+for arg in "$@"; do
+    case "$arg" in
+        --prefix=*) PREFIX="${arg#*=}" ;;
+        --user)     PREFIX="${HOME}/.local" ;;
+        --destdir=*) DESTDIR="${arg#*=}" ;;
+        --no-verify) VERIFY=0 ;;
+        -h|--help)  usage; exit 0 ;;
+        *)
+            echo "Error: Unknown option: $arg" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+# Detect Linux distribution for helpful dependency guidance
+DISTRO_ID="linux"
+DISTRO_LIKE=""
+if [ -r /etc/os-release ]; then
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    DISTRO_ID="${ID:-linux}"
+    DISTRO_LIKE="${ID_LIKE:-}"
+fi
+
+# Verify internal checksums before installing
+if [ "$VERIFY" -eq 1 ] && [ -f "$SCRIPT_DIR/SHA256SUMS" ]; then
+    if command -v sha256sum >/dev/null 2>&1; then
+        echo "==> Verifying SHA256SUMS..."
+        (cd "$SCRIPT_DIR" && sha256sum -c SHA256SUMS >/dev/null)
+        echo "    Checksums OK."
+    elif command -v shasum >/dev/null 2>&1; then
+        echo "==> Verifying SHA256SUMS..."
+        (cd "$SCRIPT_DIR" && shasum -a 256 -c SHA256SUMS >/dev/null)
+        echo "    Checksums OK."
+    fi
+fi
+
+# Check shared library runtime dependencies (ncursesw, libzip)
+if command -v ldd >/dev/null 2>&1; then
+    MISSING=$(ldd "$SCRIPT_DIR/bin/mde" 2>/dev/null | grep "not found" || true)
+    if [ -n "$MISSING" ]; then
+        echo "Warning: missing runtime shared libraries detected:" >&2
+        echo "$MISSING" >&2
+        case " $DISTRO_ID $DISTRO_LIKE " in
+            *debian*|*ubuntu*|*mint*)
+                echo "Install runtime deps with: sudo apt-get install libncursesw6 libzip4t64 (or libzip4)" >&2 ;;
+            *fedora*|*rhel*|*centos*|*rocky*|*alma*)
+                echo "Install runtime deps with: sudo dnf install ncurses-libs libzip" >&2 ;;
+            *suse*)
+                echo "Install runtime deps with: sudo zypper install libncurses6 libzip5" >&2 ;;
+            *arch*|*manjaro*)
+                echo "Install runtime deps with: sudo pacman -S ncurses libzip" >&2 ;;
+            *alpine*)
+                echo "Install runtime deps with: sudo apk add ncurses-libs libzip" >&2 ;;
+            *void*)
+                echo "Install runtime deps with: sudo xbps-install ncurses-libs libzip" >&2 ;;
+            *gentoo*)
+                echo "Install runtime deps with: sudo emerge sys-libs/ncurses dev-libs/libzip" >&2 ;;
+        esac
+    fi
+fi
+
+TARGET_ROOT="${DESTDIR}${PREFIX}"
+BINDIR="${TARGET_ROOT}/bin"
+MANDIR="${TARGET_ROOT}/share/man/man1"
+DOCDIR="${TARGET_ROOT}/share/doc/mde"
+
+if ! mkdir -p "$BINDIR" "$MANDIR" "$DOCDIR" 2>/dev/null; then
+    echo "Error: cannot create directories under ${TARGET_ROOT}." >&2
+    echo "Re-run with 'sudo ./install.sh' for system-wide install, or './install.sh --user' for \$HOME/.local." >&2
+    exit 1
+fi
+
+install -m 755 "$SCRIPT_DIR/bin/mde" "$BINDIR/mde"
+install -m 755 "$SCRIPT_DIR/bin/md2epub" "$BINDIR/md2epub"
+
+if command -v gzip >/dev/null 2>&1; then
+    gzip -c -9 "$SCRIPT_DIR/share/man/man1/mde.1" > "$MANDIR/mde.1.gz"
+    gzip -c -9 "$SCRIPT_DIR/share/man/man1/md2epub.1" > "$MANDIR/md2epub.1.gz"
+    chmod 644 "$MANDIR/mde.1.gz" "$MANDIR/md2epub.1.gz"
+    rm -f "$MANDIR/mde.1" "$MANDIR/md2epub.1"
+else
+    install -m 644 "$SCRIPT_DIR/share/man/man1/mde.1" "$MANDIR/mde.1"
+    install -m 644 "$SCRIPT_DIR/share/man/man1/md2epub.1" "$MANDIR/md2epub.1"
+fi
+
+install -m 644 "$SCRIPT_DIR/share/doc/mde/README.md" "$DOCDIR/README.md"
+install -m 644 "$SCRIPT_DIR/share/doc/mde/MANUAL.md" "$DOCDIR/MANUAL.md"
+install -m 644 "$SCRIPT_DIR/share/doc/mde/CHANGELOG.md" "$DOCDIR/CHANGELOG.md"
+install -m 644 "$SCRIPT_DIR/share/doc/mde/LICENSE.md" "$DOCDIR/LICENSE.md"
+if [ -d "$SCRIPT_DIR/share/doc/mde/examples" ]; then
+    rm -rf "$DOCDIR/examples"
+    cp -Rp "$SCRIPT_DIR/share/doc/mde/examples" "$DOCDIR/examples"
+fi
+
+# Refresh man database for live installs (not DESTDIR staging)
+if [ -z "$DESTDIR" ]; then
+    if command -v mandb >/dev/null 2>&1; then
+        mandb -q 2>/dev/null || true
+    elif command -v makewhatis >/dev/null 2>&1; then
+        makewhatis "$MANDIR" 2>/dev/null || true
+    fi
+fi
+
+echo "Installed mde and md2epub into ${TARGET_ROOT}:"
+echo "  Binaries:  ${BINDIR}/mde, ${BINDIR}/md2epub"
+echo "  Man pages: ${MANDIR}/mde.1*, ${MANDIR}/md2epub.1*"
+echo "  Docs:      ${DOCDIR}/ (including MANUAL.md)"
+EOF
+
+    cat > "$staging/uninstall.sh" <<'EOF'
+#!/bin/sh
+set -eu
+
+PREFIX="${PREFIX:-/usr/local}"
+DESTDIR="${DESTDIR:-}"
+
+for arg in "$@"; do
+    case "$arg" in
+        --prefix=*) PREFIX="${arg#*=}" ;;
+        --user)     PREFIX="${HOME}/.local" ;;
+        --destdir=*) DESTDIR="${arg#*=}" ;;
+        -h|--help)
+            echo "Usage: ./uninstall.sh [--prefix=/usr/local] [--user] [--destdir=]"
+            exit 0
+            ;;
+        *)
+            echo "Error: Unknown option: $arg" >&2
+            exit 1
+            ;;
+    esac
+done
+
+TARGET_ROOT="${DESTDIR}${PREFIX}"
+rm -f "${TARGET_ROOT}/bin/mde" "${TARGET_ROOT}/bin/md2epub" \
+      "${TARGET_ROOT}/share/man/man1/mde.1" "${TARGET_ROOT}/share/man/man1/mde.1.gz" \
+      "${TARGET_ROOT}/share/man/man1/md2epub.1" "${TARGET_ROOT}/share/man/man1/md2epub.1.gz" \
+      "${TARGET_ROOT}/share/doc/mde/README.md" "${TARGET_ROOT}/share/doc/mde/MANUAL.md" \
+      "${TARGET_ROOT}/share/doc/mde/CHANGELOG.md" "${TARGET_ROOT}/share/doc/mde/LICENSE.md"
+rm -rf "${TARGET_ROOT}/share/doc/mde/examples"
+rmdir "${TARGET_ROOT}/share/doc/mde" 2>/dev/null || true
+
+if [ -z "$DESTDIR" ] && command -v mandb >/dev/null 2>&1; then
+    mandb -q 2>/dev/null || true
+fi
+
+echo "Uninstalled mde and md2epub from ${TARGET_ROOT}"
+EOF
+
+    chmod 755 "$staging/install.sh" "$staging/uninstall.sh"
+
+    # Generate internal SHA256SUMS manifest covering all release payload files
+    if command -v sha256sum >/dev/null 2>&1; then
+        (cd "$staging" && find . -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS)
+    elif command -v shasum >/dev/null 2>&1; then
+        (cd "$staging" && find . -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort | xargs shasum -a 256 > SHA256SUMS)
+    fi
+
+    tar -C "$staging_root" -czf "$out_tgz" "$archive_stem"
+    rm -rf "$staging_root"
+    write_sha256 "$out_tgz"
+    echo "[OK] Built release archive: $out_tgz"
+    echo "[OK] Built checksum file:   ${out_tgz}.sha256"
+}
+
 build_all() {
     build_tarball
 
@@ -455,6 +677,7 @@ case "$TARGET" in
     arch)    build_arch ;;
     alpine)  build_alpine ;;
     tarball) build_tarball ;;
+    release) build_release ;;
     all)     build_all ;;
     *)
         echo "Error: Unknown packaging target '$TARGET'" >&2

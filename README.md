@@ -446,6 +446,7 @@ Native packaging manifests live in [`packaging/`](packaging/README.md):
 | `make rpm` | RHEL / Fedora / Rocky / Alma / openSUSE `.rpm` via `packaging/rpm/mde.spec` (or `rpmbuild -ta`) |
 | `make arch` | Arch Linux / Manjaro `.pkg.tar.zst` via `packaging/arch/PKGBUILD` |
 | `make alpine` | Alpine Linux `.apk` via `packaging/alpine/APKBUILD` |
+| `make release` | Release tarball `mde-<ver>.tgz` (+ `.sha256`, internal `SHA256SUMS`, binaries, docs, man pages & cross-distro `install.sh`) |
 | `make pkg-tarball` | Portable generic Linux tarball (`bin/mde-<ver>-linux-<arch>.tar.gz` + `.sha256` & `install.sh`) |
 | `make packages` | Build all packages supported by tools installed on the host |
 | `make check-packaging` | Verify packaging manifests, `.deb`/tarball archives, and distro configure profiles |

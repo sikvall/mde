@@ -73,7 +73,7 @@ DEPS            := $(OBJS:.o=.d) $(TEST_TARGET).d
 
 .PHONY: all check test sanitize install install-strip uninstall \
         mostlyclean clean distclean maintainer-clean deb deb-src rpm arch \
-        alpine pkg-tarball packages check-packaging dist reconfigure
+        alpine pkg-tarball release packages check-packaging dist reconfigure
 
 all: $(TARGET) $(MD2EPUB_TARGET)
 
@@ -170,6 +170,9 @@ alpine: dist
 
 pkg-tarball: $(TARGET) $(MD2EPUB_TARGET)
 	$(PKG_ENV) $(srcdir)/scripts/build_packages.sh --target tarball
+
+release: $(TARGET) $(MD2EPUB_TARGET)
+	$(PKG_ENV) $(srcdir)/scripts/build_packages.sh --target release
 
 packages: all dist
 	$(PKG_ENV) $(srcdir)/scripts/build_packages.sh --target all
