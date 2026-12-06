@@ -1,6 +1,8 @@
 # Changelog
 
 ## 0.2.1 - 2026-12-06
+- Added `Alt+N` in-editor Markdown Table of Contents generator inserting a multi-level numbered list (`#`, `##`, `###`) with clickable `#slug` links at the cursor.
+- Added a pedagogic, interactive `MANUAL.md` user manual showcasing all editor features and keybindings (installed to `$(docdir)`).
 - Added `M-q` Markdown-aware reflow for paragraphs, lists, blockquotes, footnotes, pipe tables, and selections, with soft unflow and CR/CRLF cleanup when no wrap column is active.
 - Set default line wrapping to Hard wrap at 68 columns and added an interactive Settings & Preferences modal (`Alt+.`).
 - Added a 5th bottom shortcut hint row, a scrollable `3: User Guide` tab with UTF-8 word-wrapping in the online help modal, bracketed paste mode, inline Markdown & heading shortcuts, multi-line indent/unindent, smart table cell navigation, `Shift+F3` backward repeat, and case-sensitive/POSIX ERE regex search toggles.

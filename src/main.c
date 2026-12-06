@@ -79,6 +79,7 @@ static void print_usage(const char *prog)
 	printf("  F7 / Alt+O       Follow file link, #heading anchor, or footnote ref/def\n");
 	printf("  F8 / Alt+-       Navigate back to previous linked file or footnote\n");
 	printf("  F9 / Alt+T       Open Document Outline (jump to heading)\n");
+	printf("  Alt+N            Insert numbered Table of Contents (H1-H3) at cursor\n");
 	printf("  F10 / F12 / M-K  Toggle bottom shortcut hint rows (hide / show)\n");
 	printf("  Alt+I            Open Document & EPUB Metadata Editor\n");
 	printf("  Alt+.            Open Settings & Preferences (wrap col, tab size, backup, search)\n");
@@ -583,6 +584,10 @@ static void handle_meta_key(char *search_buf, size_t search_cap, bool *last_sear
 	case 't':
 	case 'T':
 		ui_show_outline(&g_editor);
+		break;
+	case 'n':
+	case 'N':
+		editor_insert_toc(&g_editor);
 		break;
 	case 'g':
 	case 'G':

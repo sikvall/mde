@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <ctype.h>
 #include <unistd.h>
 #include <limits.h>
@@ -897,4 +898,206 @@ bool editor_navigate_back(Editor *ed)
 	}
 	free(entry.file_path);
 	return true;
+}
+
+typedef struct {
+	int level;
+	char title[256];
+	char slug[128];
+} TocEntry;
+
+/** @brief Detect optional YAML front matter at top of buffer and return first body line. */
+static size_t toc_body_start_row(const Buffer *buf)
+{
+	size_t total = buffer_line_count(buf);
+	if (total < 2)
+		return 0;
+	const char *l0 = buffer_line(buf, 0);
+	size_t len0 = buffer_line_len(buf, 0);
+	size_t s0 = 0;
+	while (s0 < len0 && (l0[s0] == ' ' || l0[s0] == '\t' || l0[s0] == '\r'))
+		s0++;
+	size_t e0 = len0;
+	while (e0 > s0 && (l0[e0 - 1] == ' ' || l0[e0 - 1] == '\t' || l0[e0 - 1] == '\r'))
+		e0--;
+	if (e0 - s0 != 3 || memcmp(l0 + s0, "---", 3) != 0)
+		return 0;
+
+	for (size_t r = 1; r < total; ++r) {
+		const char *l = buffer_line(buf, r);
+		size_t len = buffer_line_len(buf, r);
+		size_t s = 0;
+		while (s < len && (l[s] == ' ' || l[s] == '\t' || l[s] == '\r'))
+			s++;
+		size_t e = len;
+		while (e > s && (l[e - 1] == ' ' || l[e - 1] == '\t' || l[e - 1] == '\r'))
+			e--;
+		if (e - s == 3 &&
+		    (memcmp(l + s, "---", 3) == 0 || memcmp(l + s, "...", 3) == 0)) {
+			return r + 1;
+		}
+	}
+	return 0;
+}
+
+/** @brief Generate and insert a multi-level numbered TOC (H1-H3) at the cursor position. */
+bool editor_insert_toc(Editor *ed)
+{
+	if (!ed)
+		return false;
+	editor_touch_key(ed);
+
+	size_t total = buffer_line_count(&ed->buffer);
+	if (total == 0)
+		return false;
+
+	size_t cap = 32;
+	size_t count = 0;
+	TocEntry *entries = (TocEntry *)malloc(cap * sizeof(TocEntry));
+	if (!entries)
+		return false;
+
+	size_t start_r = toc_body_start_row(&ed->buffer);
+	bool in_code = false;
+	char lang[32] = {0};
+	int min_level = 3;
+
+	for (size_t r = start_r; r < total; ++r) {
+		const char *l = buffer_line(&ed->buffer, r);
+		size_t len = buffer_line_len(&ed->buffer, r);
+		MdParsedLine pl;
+		md_parse_line(l, len, &in_code, lang, sizeof(lang), &pl);
+
+		if (pl.header_level >= 1 && pl.header_level <= 3) {
+			char heading_txt[256];
+			size_t hpos = 0;
+			for (size_t s = 0; s < pl.span_count; ++s) {
+				if (md_is_header_marker(pl.spans[s].type) ||
+				    pl.spans[s].type == MD_BOLD_MARKER ||
+				    pl.spans[s].type == MD_ITALIC_MARKER ||
+				    pl.spans[s].type == MD_INLINE_CODE_MARKER) {
+					continue;
+				}
+				size_t slen = pl.spans[s].end - pl.spans[s].start;
+				if (hpos + slen >= sizeof(heading_txt) - 1)
+					slen = sizeof(heading_txt) - 1 - hpos;
+				if (slen > 0) {
+					memcpy(heading_txt + hpos, l + pl.spans[s].start, slen);
+					hpos += slen;
+				}
+			}
+			heading_txt[hpos] = '\0';
+
+			/* Trim leading/trailing spaces and optional closing '#' */
+			size_t ts = 0;
+			while (ts < hpos && isspace((unsigned char)heading_txt[ts]))
+				ts++;
+			size_t te = hpos;
+			while (te > ts && isspace((unsigned char)heading_txt[te - 1]))
+				te--;
+			while (te > ts && heading_txt[te - 1] == '#')
+				te--;
+			while (te > ts && isspace((unsigned char)heading_txt[te - 1]))
+				te--;
+
+			size_t tlen = te - ts;
+			if (tlen > 0) {
+				char clean[256];
+				memcpy(clean, heading_txt + ts, tlen);
+				clean[tlen] = '\0';
+
+				if (strcasecmp(clean, "Table of Contents") != 0) {
+					if (count >= cap) {
+						cap *= 2;
+						TocEntry *ne = (TocEntry *)realloc(entries, cap * sizeof(TocEntry));
+						if (!ne) {
+							md_parsed_line_free(&pl);
+							free(entries);
+							return false;
+						}
+						entries = ne;
+					}
+					entries[count].level = pl.header_level;
+					snprintf(entries[count].title, sizeof(entries[count].title), "%s", clean);
+					make_heading_slug(clean, tlen, entries[count].slug, sizeof(entries[count].slug));
+					if (pl.header_level < min_level)
+						min_level = pl.header_level;
+					count++;
+				}
+			}
+		}
+
+		md_parsed_line_free(&pl);
+	}
+
+	if (count == 0) {
+		free(entries);
+		editor_set_status(ed, "No H1-H3 headings found for TOC");
+		return false;
+	}
+
+	size_t out_cap = count * 64 + 64;
+	size_t out_len = 0;
+	char *toc = (char *)malloc(out_cap);
+	if (!toc) {
+		free(entries);
+		return false;
+	}
+	toc[0] = '\0';
+
+	size_t counters[3] = { 0, 0, 0 };
+	for (size_t i = 0; i < count; ++i) {
+		int lvl = entries[i].level;
+		int idx = lvl - 1;
+		counters[idx]++;
+		for (int d = idx + 1; d < 3; ++d)
+			counters[d] = 0;
+
+		size_t indent_spaces = (size_t)(lvl - min_level) * 3;
+		char line_buf[512];
+		int n;
+		if (entries[i].slug[0]) {
+			n = snprintf(line_buf, sizeof(line_buf), "%*s%zu. [%s](#%s)%s",
+				     (int)indent_spaces, "",
+				     counters[idx],
+				     entries[i].title,
+				     entries[i].slug,
+				     (i + 1 < count) ? "\n" : "");
+		} else {
+			n = snprintf(line_buf, sizeof(line_buf), "%*s%zu. %s%s",
+				     (int)indent_spaces, "",
+				     counters[idx],
+				     entries[i].title,
+				     (i + 1 < count) ? "\n" : "");
+		}
+		if (n <= 0)
+			continue;
+		size_t nlen = (size_t)n;
+		if (nlen >= sizeof(line_buf))
+			nlen = sizeof(line_buf) - 1;
+
+		if (out_len + nlen + 1 > out_cap) {
+			while (out_len + nlen + 1 > out_cap)
+				out_cap *= 2;
+			char *nt = (char *)realloc(toc, out_cap);
+			if (!nt) {
+				free(toc);
+				free(entries);
+				return false;
+			}
+			toc = nt;
+		}
+		memcpy(toc + out_len, line_buf, nlen);
+		out_len += nlen;
+		toc[out_len] = '\0';
+	}
+
+	free(entries);
+	bool ok = editor_paste_text(ed, toc, out_len);
+	free(toc);
+
+	if (ok) {
+		editor_set_status(ed, "Inserted TOC (%zu heading%s)", count, count == 1 ? "" : "s");
+	}
+	return ok;
 }

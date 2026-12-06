@@ -3168,6 +3168,70 @@ static void test_improvements_suite(void)
 	buffer_free(&ebuf);
 	remove(cov_img);
 	remove(epub_out);
+
+	/* 7. Multi-level numbered TOC generator (H1-H3) */
+	editor_init(&ed, NULL);
+	const char *toc_doc =
+		"---\n"
+		"title: TOC Test\n"
+		"---\n"
+		"# Book Title\n"
+		"\n"
+		"## Table of Contents\n"
+		"\n"
+		"## Chapter One\n"
+		"### Section A\n"
+		"#### Deep H4 Ignored\n"
+		"### Section B\n"
+		"```sh\n"
+		"# Comment Inside Code Ignored\n"
+		"```\n"
+		"## Chapter Two\n"
+		"### Section C\n";
+	editor_paste_text(&ed, toc_doc, strlen(toc_doc));
+
+	/* Insert TOC on empty line 6 right below '## Table of Contents' */
+	ed.cursor_row = 6; ed.cursor_col = 0;
+	TEST_ASSERT(editor_insert_toc(&ed), "editor_insert_toc succeeded");
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 6), "1. [Book Title](#book-title)") == 0,
+		    "TOC entry 1 is H1 at indent 0");
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 7), "   1. [Chapter One](#chapter-one)") == 0,
+		    "TOC entry 2 is H2 indented 3 spaces and numbered 1.");
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 8), "      1. [Section A](#section-a)") == 0,
+		    "TOC entry 3 is H3 indented 6 spaces and numbered 1.");
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 9), "      2. [Section B](#section-b)") == 0,
+		    "TOC entry 4 skipped H4 and numbered Section B as 2.");
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 10), "   2. [Chapter Two](#chapter-two)") == 0,
+		    "TOC entry 5 skipped code fence comment and numbered Chapter Two as 2.");
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 11), "      1. [Section C](#section-c)") == 0,
+		    "TOC entry 6 reset H3 counter under Chapter Two to 1.");
+
+	/* Following generated TOC anchor via F7 jumps to Section C */
+	ed.cursor_row = 11; ed.cursor_col = 10;
+	TEST_ASSERT(editor_follow_link(&ed), "Follow link on generated TOC entry succeeded");
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, ed.cursor_row), "### Section C") == 0,
+		    "TOC link jumped directly to '### Section C'");
+
+	/* Single undo reverts entire inserted TOC atomically */
+	editor_undo(&ed);
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 6), "") == 0 &&
+		    strcmp(buffer_line(&ed.buffer, 7), "## Chapter One") == 0,
+		    "Single undo reverted entire inserted TOC");
+	editor_free(&ed);
+
+	/* Document with only H2 and H3 normalizes H2 to indent 0 */
+	editor_init(&ed, NULL);
+	const char *h2_doc = "\n## Intro\n### Details\n## Summary";
+	editor_paste_text(&ed, h2_doc, strlen(h2_doc));
+	ed.cursor_row = 0; ed.cursor_col = 0;
+	TEST_ASSERT(editor_insert_toc(&ed), "TOC succeeded for H2/H3-only document");
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 0), "1. [Intro](#intro)") == 0,
+		    "H2-only doc starts H2 at indent 0");
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 1), "   1. [Details](#details)") == 0,
+		    "H2-only doc indents H3 by 3 spaces");
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 2), "2. [Summary](#summary)") == 0,
+		    "H2-only doc numbers second H2 as 2.");
+	editor_free(&ed);
 }
 
 /** @brief Run all unit test suites and return 0 on 100% pass, 1 on any failure. */

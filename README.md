@@ -76,7 +76,7 @@
 - **Smart Markdown Editing Helpers**:
   - **List Auto-Continuation**: Pressing `Enter` on a list item (`-`, `*`, `+`, `1.`) or task box (`- [ ]`) automatically inserts the next item with the correct indentation or incremented numbering. Hitting `Enter` on an empty bullet cancels the list.
   - **Task Checkbox Toggle (`Ctrl+T`)**: Instantly toggle `- [ ]` $\leftrightarrow$ `- [x]` under the cursor, or convert any line into a task item.
-  - **Quick Formatting & Headings**: Insert or wrap selections with **`Alt+B`** (`**bold**`), **`Alt+*` / `Alt+_`** (`*italic*`), **`Alt+C` / ``Alt+` ``** (`` `code` ``), and **`Alt+S` / `Alt+~`** (`~~strikethrough~~`). Cycle ATX headings with **`Alt+#` / `Alt+0`** or toggle H1–H5 directly with **`Alt+1`–`Alt+5`**.
+  - **Quick Formatting, Headings & TOC Generator**: Insert or wrap selections with **`Alt+B`** (`**bold**`), **`Alt+*` / `Alt+_`** (`*italic*`), **`Alt+C` / ``Alt+` ``** (`` `code` ``), and **`Alt+S` / `Alt+~`** (`~~strikethrough~~`). Cycle ATX headings with **`Alt+#` / `Alt+0`** or toggle H1–H5 directly with **`Alt+1`–`Alt+5`**. Press **`Alt+N`** to generate and insert a multi-level numbered Markdown Table of Contents (`#`, `##`, `###`) with clickable `#slug` anchors right at the cursor.
   - **Smart Tables & Multi-Line Indent**: Press **`Tab` / `Shift+Tab`** to indent or unindent all lines in an active selection (by configurable `tab_size`), or inside a Markdown pipe table row to jump between cells and rows (appending a new row when tabbing past the final cell). Press **`M-q`** to realign table columns.
   - **Terminal Bracketed Paste**: Multi-line pastes from the terminal are inserted atomically in one undo group with CR/CRLF normalization.
   - **Quick Navigation (`Ctrl+A` / `Ctrl+E` / `Ctrl+/`)**: Jump to beginning (`Home`) or end (`End`) of current line, or jump to any line/column with `Ctrl+/` (`Alt+G` / `Alt+:`).
@@ -380,6 +380,7 @@ md2epub -q -o release/handbook.epub handbook.md
 | **`Alt+C` / ``Alt+` ``** | Insert Inline Code markers (`` `...` ``) or wrap selection |
 | **`Alt+S` / `Alt+~`** | Insert Strikethrough markers (`~~...~~`) or wrap selection |
 | **`Alt+#` / `Alt+0` / `Alt+1`–`5`** | Cycle ATX heading level (`Alt+#` / `Alt+0`) or toggle H1–H5 directly |
+| **`Alt+N`** | Generate & insert a multi-level numbered Table of Contents (`#`, `##`, `###`) at the cursor |
 | **`Ctrl+A` / `Home`** | Jump to beginning of line |
 | **`Ctrl+E` / `End`** | Jump to end of line |
 | **`Ctrl+←` / `Ctrl+→`** | Jump backward / forward by one word |
@@ -464,6 +465,9 @@ sudo make uninstall        # Remove installed files
 ## Usage
 
 ```bash
+# Open the interactive user manual directly inside mde
+mde MANUAL.md
+
 # Open an existing Markdown document (default 68-column auto line break)
 mde notes.md
 
@@ -492,6 +496,7 @@ mde/
 ├── configure           # GNU-style configuration script (generates Makefile)
 ├── Makefile.in         # Build template (all, check, install, packaging targets)
 ├── packaging/          # Multi-distro Linux packaging (Debian/Ubuntu, RPM, Arch, Alpine, Void, Gentoo, Nix, Snap)
+├── MANUAL.md           # Interactive, pedagogic Markdown user manual (open in mde)
 ├── README.md           # Documentation
 ├── examples/           # Sample Markdown documents demonstrating features
 │   ├── demo.md         # Comprehensive interactive showcase document
@@ -525,7 +530,7 @@ mde/
 │   ├── utf8.h / .c     # UTF-8 boundary checks, visual column conversions (wcwidth)
 │   └── main.c          # Event loop, CLI parsing, bracketed paste, key & mouse dispatch
 └── tests/
-    └── test_runner.c   # Comprehensive C11 unit test suite (746 tests)
+    └── test_runner.c   # Comprehensive C11 unit test suite (760 tests)
 ```
 
 ---

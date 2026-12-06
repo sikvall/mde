@@ -231,6 +231,13 @@ Insert Markdown strikethrough markers (\fB~~\fR) or wrap the active selection.
 Cycle ATX heading level (\fBAlt+#\fR / \fBAlt+0\fR: plain \(-> H1\-H6 \(-> plain)
 or set/toggle heading levels H1 through H5 directly (\fBAlt+1\fR\-\fBAlt+5\fR).
 .TP
+.B Alt+N
+Generate and insert a multi-level numbered Markdown Table of Contents for
+\fB#\fR, \fB##\fR, and \fB###\fR headings at the current cursor position
+(skipping YAML front matter, fenced code blocks, and any existing
+"Table of Contents" heading). Each entry is a clickable \fB#slug\fR link
+navigable with \fBF7\fR / \fBAlt+O\fR.
+.TP
 .BR Ctrl+A " / " Home " and " Ctrl+E " / " End
 Jump to beginning or end of current line.
 .TP
@@ -367,6 +374,9 @@ autosaved to \fI#filename#\fR every 15 seconds; reopening a file with a newer
 autosave prompts to recover, discard, or ignore it. Terminal bracketed paste mode
 inserts multi-line pastes as a single atomic undoable operation.
 .SH EXAMPLES
+.TP
+Open the interactive Markdown user manual inside \fBmde\fR:
+.B mde MANUAL.md
 .TP
 Open or create a Markdown document with default 68-column automatic line break:
 .B mde notes.md

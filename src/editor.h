@@ -503,6 +503,18 @@ bool editor_follow_link(Editor *ed);
 /** @brief Pop the link navigation history stack and restore the previous file and cursor. */
 bool editor_navigate_back(Editor *ed);
 
+/**
+ * @brief Generate and insert a multi-level numbered Markdown Table of Contents
+ *        (for H1-H3 headings: #, ##, ###) at the current cursor position.
+ *
+ * Skips YAML front matter, fenced code blocks, and any existing "Table of Contents"
+ * heading. Generates clickable #slug anchors compatible with editor_follow_link().
+ *
+ * @param ed Pointer to Editor.
+ * @return true if a TOC was generated and inserted, false if no H1-H3 headings exist.
+ */
+bool editor_insert_toc(Editor *ed);
+
 /* =========================================================================
  * Timing, Search & Viewport Synchronization
  * ========================================================================= */
