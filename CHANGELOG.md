@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1 - 2026-12-06
+- Added `M-q` Markdown-aware reflow for paragraphs, lists, blockquotes, footnotes, pipe tables, and selections, with soft unflow and CR/CRLF cleanup when no wrap column is active.
+- Set default line wrapping to Hard wrap at 68 columns and added an interactive Settings & Preferences modal (`Alt+.`).
+- Added a 5th bottom shortcut hint row, a scrollable `3: User Guide` tab with UTF-8 word-wrapping in the online help modal, bracketed paste mode, inline Markdown & heading shortcuts, multi-line indent/unindent, smart table cell navigation, `Shift+F3` backward repeat, and case-sensitive/POSIX ERE regex search toggles.
+- Fixed GCC 15 `-Werror=restrict` build errors, EPUB footnote rendering, and added `EPUB/cover.xhtml` generation.
+- Throttled `#file#` autosaves to 15s with crash-recovery prompts on open and honored `make_backup` and `tab_size` settings.
+- Reformatted all C source and header files to Linux kernel coding style.
+
 ## 0.2.0 - 2026-11-24
 - Added built-in UNIX/Linux manual page (`.1` roff) export backend and menu option.
 - Stepped minor release version to 0.2.0.

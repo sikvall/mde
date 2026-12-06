@@ -97,7 +97,7 @@ All application metadata, title, version, and build date are defined centrally i
 
 ```c
 #define MDE_APP_NAME        "mde"
-#define MDE_VERSION_STRING  "0.2.0"
+#define MDE_VERSION_STRING  "0.2.1"
 #define MDE_BUILD_DATE      __DATE__
 #define MDE_BUILD_TIME      __TIME__
 ```

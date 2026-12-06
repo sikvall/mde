@@ -1,6 +1,6 @@
 # Template file for 'mde'
 pkgname=mde
-version=0.2.0
+version=0.2.1
 revision=1
 build_style=gnu-configure
 configure_args="--disable-werror"
