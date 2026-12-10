@@ -16,7 +16,8 @@
 #include <strings.h>
 #include <ctype.h>
 
-#define MDE_TABLE_MAX_COLS 16
+#define MDE_TABLE_MAX_COLS 64
+#define MDE_TABLE_CELL_CAP 512
 
 /** @brief Initialize an empty RenderedDoc container. */
 void rendered_doc_init(RenderedDoc *doc)
@@ -265,6 +266,7 @@ static void render_inline_spans_wrapped(RenderedDoc *doc, RenderedLine **current
 									   bool use_override_attr, attr_t override_attr)
 {
 	int cur_col = initial_col;
+	int prefix_vcol = (cont_prefix && prefix_len > 0) ? utf8_visual_width(cont_prefix, prefix_len) : 0;
 	size_t i = start_idx;
 
 	while (i < end_idx) {
@@ -280,6 +282,16 @@ static void render_inline_spans_wrapped(RenderedDoc *doc, RenderedLine **current
 			const char *alt, *url;
 			size_t alt_len, url_len;
 			i = parse_link_span_seq(raw_line, pl, i, end_idx, &alt, &alt_len, &url, &url_len);
+			int item_w = 7 + (alt_len > 0 ? utf8_visual_width_range(alt, 0, alt_len) : 5);
+			if (max_width > 12 && cur_col + item_w > max_width && cur_col > prefix_vcol) {
+				*current_rl = doc_add_line(doc, source_row);
+				if (cont_prefix && prefix_len > 0) {
+					line_add_chunk(*current_rl, cont_prefix, prefix_len, prefix_attr);
+					cur_col = prefix_vcol;
+				} else {
+					cur_col = 0;
+				}
+			}
 			attr_t img_attr = use_override_attr ? override_attr : (COLOR_PAIR(CP_HEADER4) | A_BOLD);
 			line_add_chunk(*current_rl, "[Img: ", 6, img_attr);
 			cur_col += 6;
@@ -303,11 +315,22 @@ static void render_inline_spans_wrapped(RenderedDoc *doc, RenderedLine **current
 			attr_t arrow_attr = use_override_attr ? override_attr : (COLOR_PAIR(CP_LINK) | A_BOLD);
 			const char *txt = (label_len > 0) ? label : url;
 			size_t txt_len = (label_len > 0) ? label_len : url_len;
+			const char *ind = link_direction_indicator(url, url_len);
+			int item_w = (txt_len > 0 ? utf8_visual_width_range(txt, 0, txt_len) : 0) +
+						 (ind[0] ? utf8_visual_width_range(ind, 0, strlen(ind)) : 0);
+			if (max_width > 12 && cur_col + item_w > max_width && cur_col > prefix_vcol) {
+				*current_rl = doc_add_line(doc, source_row);
+				if (cont_prefix && prefix_len > 0) {
+					line_add_chunk(*current_rl, cont_prefix, prefix_len, prefix_attr);
+					cur_col = prefix_vcol;
+				} else {
+					cur_col = 0;
+				}
+			}
 			if (txt_len > 0) {
 				line_add_chunk(*current_rl, txt, txt_len, link_attr);
 				cur_col += utf8_visual_width_range(txt, 0, txt_len);
 			}
-			const char *ind = link_direction_indicator(url, url_len);
 			if (ind[0]) {
 				size_t ind_l = strlen(ind);
 				line_add_chunk(*current_rl, ind, ind_l, arrow_attr);
@@ -321,9 +344,20 @@ static void render_inline_spans_wrapped(RenderedDoc *doc, RenderedLine **current
 			attr_t arrow_attr = use_override_attr ? override_attr : (COLOR_PAIR(CP_LINK) | A_BOLD);
 			const char *url_txt = raw_line + sp->start;
 			size_t url_l = sp->end - sp->start;
+			const char *ind = link_direction_indicator(url_txt, url_l);
+			int item_w = utf8_visual_width_range(url_txt, 0, url_l) +
+						 (ind[0] ? utf8_visual_width_range(ind, 0, strlen(ind)) : 0);
+			if (max_width > 12 && cur_col + item_w > max_width && cur_col > prefix_vcol) {
+				*current_rl = doc_add_line(doc, source_row);
+				if (cont_prefix && prefix_len > 0) {
+					line_add_chunk(*current_rl, cont_prefix, prefix_len, prefix_attr);
+					cur_col = prefix_vcol;
+				} else {
+					cur_col = 0;
+				}
+			}
 			line_add_chunk(*current_rl, url_txt, url_l, link_attr);
 			cur_col += utf8_visual_width_range(url_txt, 0, url_l);
-			const char *ind = link_direction_indicator(url_txt, url_l);
 			if (ind[0]) {
 				size_t ind_l = strlen(ind);
 				line_add_chunk(*current_rl, ind, ind_l, arrow_attr);
@@ -349,11 +383,11 @@ static void render_inline_spans_wrapped(RenderedDoc *doc, RenderedLine **current
 				size_t token_bytes = token_end - pos;
 				int token_w = utf8_visual_width_range(span_text, pos, token_end);
 
-				if (cur_col + token_w > max_width && cur_col > (int)prefix_len) {
+				if (cur_col + token_w > max_width && cur_col > prefix_vcol) {
 					*current_rl = doc_add_line(doc, source_row);
 					if (cont_prefix && prefix_len > 0) {
 						line_add_chunk(*current_rl, cont_prefix, prefix_len, prefix_attr);
-						cur_col = (int)prefix_len;
+						cur_col = prefix_vcol;
 					} else {
 						cur_col = 0;
 					}
@@ -389,9 +423,20 @@ static bool is_table_separator(const char *line, size_t len)
 	return has_dash && has_pipe;
 }
 
-/** @brief Extract trimmed plain-text cell strings (markers stripped) from a table row. */
+static bool is_escaped_pipe(const char *s, size_t idx, size_t floor_idx)
+{
+	size_t bs = 0;
+	size_t p = idx;
+	while (p > floor_idx && s[p - 1] == '\\') {
+		bs++;
+		p--;
+	}
+	return (bs % 2) == 1;
+}
+
+/** @brief Extract trimmed plain-text cell strings (markers stripped, `\|` unescaped) from a table row. */
 static size_t extract_table_cells(const char *raw_line, size_t raw_len,
-								  char cells[MDE_TABLE_MAX_COLS][256])
+								  char (*cells)[MDE_TABLE_CELL_CAP])
 {
 	size_t col = 0;
 	size_t pos = 0;
@@ -400,11 +445,16 @@ static size_t extract_table_cells(const char *raw_line, size_t raw_len,
 
 	size_t end = raw_len;
 	while (end > pos && isspace((unsigned char)raw_line[end - 1])) end--;
-	if (end > pos && raw_line[end - 1] == '|') end--;
+	if (end > pos && raw_line[end - 1] == '|' && !is_escaped_pipe(raw_line, end - 1, pos)) {
+		end--;
+	}
 
 	while (pos <= end && col < MDE_TABLE_MAX_COLS) {
 		size_t cstart = pos;
-		while (pos < end && raw_line[pos] != '|') pos++;
+		while (pos < end) {
+			if (raw_line[pos] == '|' && !is_escaped_pipe(raw_line, pos, cstart)) break;
+			pos++;
+		}
 		size_t cend = pos;
 
 		while (cstart < cend && isspace((unsigned char)raw_line[cstart])) cstart++;
@@ -417,8 +467,9 @@ static size_t extract_table_cells(const char *raw_line, size_t raw_len,
 		md_parse_line(raw_line + cstart, cend - cstart, &in_code, lang, sizeof(lang), &cpl);
 
 		size_t out_pos = 0;
+		const size_t max_out = MDE_TABLE_CELL_CAP - 1;
 		cells[col][0] = '\0';
-		for (size_t s = 0; s < cpl.span_count && out_pos + 1 < 256; ) {
+		for (size_t s = 0; s < cpl.span_count && out_pos < max_out; ) {
 			MdSpan *sp = &cpl.spans[s];
 			if (is_stripped_inline_marker(sp->type)) { s++; continue; }
 			if (sp->type == MD_LINK_BRACKET && raw_line[cstart + sp->start] == '[') {
@@ -427,23 +478,25 @@ static size_t extract_table_cells(const char *raw_line, size_t raw_len,
 				s = parse_link_span_seq(raw_line + cstart, &cpl, s, cpl.span_count, &lbl, &ll, &url, &ul);
 				const char *ind = link_direction_indicator(url, ul);
 				if (ll > 0) {
-					size_t n = ll < 255 - out_pos ? ll : 255 - out_pos;
+					size_t n = ll < max_out - out_pos ? ll : max_out - out_pos;
 					memcpy(cells[col] + out_pos, lbl, n);
 					out_pos += n;
 				}
 				if (ind[0]) {
 					size_t il = strlen(ind);
-					if (out_pos + il < 255) {
+					if (out_pos + il <= max_out) {
 						memcpy(cells[col] + out_pos, ind, il);
 						out_pos += il;
 					}
 				}
 				continue;
 			}
-			size_t slen = sp->end - sp->start;
-			if (slen > 255 - out_pos) slen = 255 - out_pos;
-			memcpy(cells[col] + out_pos, raw_line + cstart + sp->start, slen);
-			out_pos += slen;
+			for (size_t k = sp->start; k < sp->end && out_pos < max_out; ++k) {
+				if (raw_line[cstart + k] == '\\' && k + 1 < sp->end && raw_line[cstart + k + 1] == '|') {
+					continue;
+				}
+				cells[col][out_pos++] = raw_line[cstart + k];
+			}
 			s++;
 		}
 		cells[col][out_pos] = '\0';
@@ -465,29 +518,35 @@ static void emit_table_border(RenderedDoc *out_doc, size_t source_row,
 	if (!rl) return;
 	attr_t border_attr = COLOR_PAIR(CP_HRULE);
 
-	char bar[2048];
-	size_t b = 0;
 	size_t ll = strlen(left);
-	if (ll < sizeof(bar)) {
-		memcpy(bar + b, left, ll);
-		b += ll;
+	size_t ml = strlen(mid);
+	size_t rlen = strlen(right);
+	size_t cap = ll + rlen + 1;
+	for (size_t c = 0; c < num_cols; ++c) {
+		size_t seg = (size_t)(col_widths[c] > 0 ? col_widths[c] : 0) + 2;
+		cap += seg * 3 + (c + 1 < num_cols ? ml : 0);
 	}
+	char *bar = (char *)malloc(cap);
+	if (!bar) return;
+
+	size_t b = 0;
+	memcpy(bar + b, left, ll);
+	b += ll;
 
 	for (size_t c = 0; c < num_cols; ++c) {
 		int seg = col_widths[c] + 2; /* 1 space padding on each side */
-		for (int k = 0; k < seg && b + 4 < sizeof(bar); ++k) {
+		for (int k = 0; k < seg; ++k) {
 			memcpy(bar + b, "─", 3);
 			b += 3;
 		}
 		const char *sep = (c + 1 < num_cols) ? mid : right;
-		size_t sl = strlen(sep);
-		if (b + sl < sizeof(bar)) {
-			memcpy(bar + b, sep, sl);
-			b += sl;
-		}
+		size_t sl = (c + 1 < num_cols) ? ml : rlen;
+		memcpy(bar + b, sep, sl);
+		b += sl;
 	}
 	bar[b] = '\0';
 	line_add_chunk(rl, bar, b, border_attr);
+	free(bar);
 }
 
 /**
@@ -608,6 +667,9 @@ static void render_table_block(const Buffer *buf, size_t t_start, size_t t_end,
 	for (size_t c = 0; c < MDE_TABLE_MAX_COLS; ++c) aligns[c] = ALIGN_LEFT;
 	size_t num_cols = 0;
 
+	char (*cells)[MDE_TABLE_CELL_CAP] = calloc(MDE_TABLE_MAX_COLS, MDE_TABLE_CELL_CAP);
+	if (!cells) return;
+
 	/* Pass 1: Measure column count, natural visual widths, and column alignments */
 	for (size_t r = t_start; r < t_end; ++r) {
 		const char *l = buffer_line(buf, r);
@@ -618,7 +680,6 @@ static void render_table_block(const Buffer *buf, size_t t_start, size_t t_end,
 			continue;
 		}
 
-		char cells[MDE_TABLE_MAX_COLS][256];
 		size_t nc = extract_table_cells(l, len, cells);
 		if (nc > num_cols) num_cols = nc;
 		for (size_t c = 0; c < nc; ++c) {
@@ -626,7 +687,10 @@ static void render_table_block(const Buffer *buf, size_t t_start, size_t t_end,
 			if (w > col_widths[c]) col_widths[c] = w;
 		}
 	}
-	if (num_cols == 0) return;
+	if (num_cols == 0) {
+		free(cells);
+		return;
+	}
 	for (size_t c = 0; c < num_cols; ++c) {
 		if (col_widths[c] < 1) col_widths[c] = 1;
 	}
@@ -664,14 +728,13 @@ static void render_table_block(const Buffer *buf, size_t t_start, size_t t_end,
 						  is_table_separator(buffer_line(buf, r + 1), buffer_line_len(buf, r + 1)));
 		attr_t cell_attr = is_header ? (COLOR_PAIR(CP_HEADER1) | A_BOLD) : COLOR_PAIR(CP_DEFAULT);
 
-		char cells[MDE_TABLE_MAX_COLS][256];
 		size_t nc = extract_table_cells(l, len, cells);
 		RenderedLine *rl = doc_add_line(out_doc, r);
 		if (!rl) continue;
 
 		for (size_t c = 0; c < num_cols; ++c) {
 			line_add_chunk(rl, "│ ", 4, border_attr);
-			char padded[512];
+			char padded[MDE_TABLE_CELL_CAP * 2];
 			format_table_cell_aligned(c < nc ? cells[c] : "", col_widths[c], aligns[c], padded, sizeof(padded));
 			line_add_chunk(rl, padded, strlen(padded), cell_attr);
 			line_add_chunk(rl, " ", 1, cell_attr);
@@ -680,6 +743,7 @@ static void render_table_block(const Buffer *buf, size_t t_start, size_t t_end,
 	}
 
 	emit_table_border(out_doc, t_end - 1, num_cols, col_widths, "└", "┴", "┘");
+	free(cells);
 }
 
 /** @brief Render a slice of buffer lines [start_row, end_row) into out_doc. */
@@ -696,45 +760,41 @@ void render_document_range(const Buffer *buf, int width, size_t start_row, size_
 	if (end_row > line_count) end_row = line_count;
 	if (end_row <= start_row) return;
 
-	/* Expand start_row if it lands in the middle of a Markdown table block */
-	while (start_row > 0) {
-		bool in_c = false;
-		char l_buf[32] = {0};
-		MdParsedLine probe;
-		md_parse_line(buffer_line(buf, start_row), buffer_line_len(buf, start_row),
-					  &in_c, l_buf, sizeof(l_buf), &probe);
-		bool is_tbl = probe.is_table_row;
-		md_parsed_line_free(&probe);
-		if (!is_tbl) break;
-		start_row--;
+	/* Determine exact fenced code block state up to start_row */
+	MdFenceState fence;
+	memset(&fence, 0, sizeof(fence));
+	for (size_t r = 0; r < start_row; ++r) {
+		MdParsedLine tmp;
+		md_parse_line_state(buffer_line(buf, r), buffer_line_len(buf, r), &fence, &tmp);
+		md_parsed_line_free(&tmp);
 	}
 
-	/* Determine initial fenced code block state at start_row */
-	bool in_code_block = false;
-	char code_lang[32] = {0};
-	for (size_t r = 0; r < start_row; ++r) {
-		const char *l = buffer_line(buf, r);
-		size_t len = buffer_line_len(buf, r);
-		size_t indent = 0;
-		while (indent < len && (l[indent] == ' ' || l[indent] == '\t')) indent++;
-		if (indent + 3 <= len &&
-			((l[indent] == '`' && l[indent+1] == '`' && l[indent+2] == '`') ||
-			 (l[indent] == '~' && l[indent+1] == '~' && l[indent+2] == '~'))) {
-			char fence_char = l[indent];
-			if (in_code_block) {
-				in_code_block = false;
-				code_lang[0] = '\0';
-			} else {
-				in_code_block = true;
-				size_t fe = indent;
-				while (fe < len && l[fe] == fence_char) fe++;
-				while (fe < len && isspace((unsigned char)l[fe])) fe++;
-				size_t le = fe;
-				while (le < len && !isspace((unsigned char)l[le])) le++;
-				size_t n = le > fe ? (le - fe) : 0;
-				if (n >= sizeof(code_lang)) n = sizeof(code_lang) - 1;
-				memcpy(code_lang, l + fe, n);
-				code_lang[n] = '\0';
+	/* Expand start_row only if it lands inside a Markdown table block (never inside code fences) */
+	if (!fence.in_code_block && start_row > 0) {
+		size_t probe_row = start_row;
+		while (probe_row > 0) {
+			MdFenceState st_check;
+			memset(&st_check, 0, sizeof(st_check));
+			for (size_t r = 0; r < probe_row; ++r) {
+				MdParsedLine tmp;
+				md_parse_line_state(buffer_line(buf, r), buffer_line_len(buf, r), &st_check, &tmp);
+				md_parsed_line_free(&tmp);
+			}
+			if (st_check.in_code_block) break;
+			MdParsedLine probe;
+			md_parse_line_state(buffer_line(buf, probe_row), buffer_line_len(buf, probe_row), &st_check, &probe);
+			bool is_tbl = probe.is_table_row;
+			md_parsed_line_free(&probe);
+			if (!is_tbl) break;
+			probe_row--;
+		}
+		if (probe_row != start_row) {
+			start_row = probe_row;
+			memset(&fence, 0, sizeof(fence));
+			for (size_t r = 0; r < start_row; ++r) {
+				MdParsedLine tmp;
+				md_parse_line_state(buffer_line(buf, r), buffer_line_len(buf, r), &fence, &tmp);
+				md_parsed_line_free(&tmp);
 			}
 		}
 	}
@@ -744,17 +804,17 @@ void render_document_range(const Buffer *buf, int width, size_t start_row, size_
 		size_t raw_len = buffer_line_len(buf, row);
 
 		MdParsedLine pl;
-		md_parse_line(raw_line, raw_len, &in_code_block, code_lang, sizeof(code_lang), &pl);
+		md_parse_line_state(raw_line, raw_len, &fence, &pl);
 
 		if (pl.is_code_block) {
 			if (pl.span_count > 0 && pl.spans[0].type == MD_CODE_FENCE) {
 				RenderedLine *rl = doc_add_line(out_doc, row);
 				int max_cols = width > 4 ? (width - 3) : 4;
 				if (max_cols > 300) max_cols = 300;
-				if (in_code_block) {
+				if (fence.in_code_block) {
 					char fence_bar[1024];
-					if (code_lang[0]) {
-						snprintf(fence_bar, sizeof(fence_bar), "┌── [ %s ] ", code_lang);
+					if (fence.code_lang[0]) {
+						snprintf(fence_bar, sizeof(fence_bar), "┌── [ %s ] ", fence.code_lang);
 					} else {
 						snprintf(fence_bar, sizeof(fence_bar), "┌── [ code ] ");
 					}
@@ -791,12 +851,12 @@ void render_document_range(const Buffer *buf, int width, size_t start_row, size_
 			md_parsed_line_free(&pl);
 			size_t t_end = row + 1;
 			while (t_end < line_count) {
-				bool probe_code = false;
-				char probe_lang[32] = {0};
+				MdFenceState probe_st;
+				memset(&probe_st, 0, sizeof(probe_st));
 				MdParsedLine tpl;
-				md_parse_line(buffer_line(buf, t_end), buffer_line_len(buf, t_end),
-							  &probe_code, probe_lang, sizeof(probe_lang), &tpl);
-				bool is_tbl = tpl.is_table_row;
+				md_parse_line_state(buffer_line(buf, t_end), buffer_line_len(buf, t_end),
+									&probe_st, &tpl);
+				bool is_tbl = (!tpl.is_code_block && tpl.is_table_row);
 				md_parsed_line_free(&tpl);
 				if (!is_tbl) break;
 				t_end++;
@@ -882,16 +942,18 @@ void render_document_range(const Buffer *buf, int width, size_t start_row, size_
 										   COLOR_PAIR(CP_HEADER2) | A_BOLD);
 							initial_indent = (int)(sp->end - sp->start);
 						} else {
-							if (pl.list_indent >= 4) {
-								line_add_chunk(rl, "      ▪ ", strlen("      ▪ "), COLOR_PAIR(CP_HEADER3) | A_BOLD);
-								initial_indent = 8;
-							} else if (pl.list_indent >= 2) {
-								line_add_chunk(rl, "    ◦ ", strlen("    ◦ "), COLOR_PAIR(CP_HEADER2) | A_BOLD);
-								initial_indent = 6;
-							} else {
-								line_add_chunk(rl, "  • ", strlen("  • "), COLOR_PAIR(CP_HEADER2) | A_BOLD);
-								initial_indent = 4;
-							}
+							size_t depth = pl.list_indent / 2;
+							size_t pad_spaces = 2 + depth * 2;
+							if (pad_spaces > 20) pad_spaces = 20;
+							static const char *const k_bullets[3] = { "• ", "◦ ", "▪ " };
+							int cp = (depth % 3 == 2) ? CP_HEADER3 : CP_HEADER2;
+							char bstr[32];
+							memset(bstr, ' ', pad_spaces);
+							size_t blen = strlen(k_bullets[depth % 3]);
+							memcpy(bstr + pad_spaces, k_bullets[depth % 3], blen);
+							bstr[pad_spaces + blen] = '\0';
+							line_add_chunk(rl, bstr, pad_spaces + blen, COLOR_PAIR(cp) | A_BOLD);
+							initial_indent = (int)(pad_spaces + 2);
 						}
 					}
 					body_start = i + 1;
@@ -970,10 +1032,15 @@ int renderer_get_cursor_vcol(const Buffer *buf, const RenderedDoc *doc, size_t r
 		return total_w;
 	}
 
-	bool in_code = false;
-	char code_lang[32] = {0};
+	MdFenceState fence;
+	memset(&fence, 0, sizeof(fence));
+	for (size_t r = 0; r < row; ++r) {
+		MdParsedLine tmp;
+		md_parse_line_state(buffer_line(buf, r), buffer_line_len(buf, r), &fence, &tmp);
+		md_parsed_line_free(&tmp);
+	}
 	MdParsedLine pl;
-	md_parse_line(raw_line, raw_len, &in_code, code_lang, sizeof(code_lang), &pl);
+	md_parse_line_state(raw_line, raw_len, &fence, &pl);
 
 	int vcol = 0;
 
@@ -992,7 +1059,9 @@ int renderer_get_cursor_vcol(const Buffer *buf, const RenderedDoc *doc, size_t r
 				   pl.spans[0].end > pl.spans[0].start && isdigit((unsigned char)raw_line[pl.spans[0].start])) {
 			vcol += utf8_visual_width_range(raw_line, pl.spans[0].start, pl.spans[0].end);
 		} else {
-			vcol += 4; /* "  • " */
+			size_t pad_spaces = 2 + (pl.list_indent / 2) * 2;
+			if (pad_spaces > 20) pad_spaces = 20;
+			vcol += (int)(pad_spaces + 2);
 		}
 	}
 

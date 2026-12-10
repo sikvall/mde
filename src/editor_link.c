@@ -174,27 +174,30 @@ bool editor_make_relative_path(const char *from_file, const char *to_file,
 	return true;
 }
 
-/** @brief Convert heading text into a lowercase hyphenated anchor slug. */
+/** @brief Convert heading text into a lowercase hyphenated anchor slug (preserving UTF-8). */
 static void make_heading_slug(const char *text, size_t len, char *out_slug, size_t cap)
 {
-	if (!out_slug || cap == 0) return;
-	size_t pos = 0;
-	bool prev_dash = true;
-	for (size_t i = 0; i < len && pos + 1 < cap; ++i) {
-		unsigned char c = (unsigned char)text[i];
-		if (isalnum(c)) {
-			out_slug[pos++] = (char)tolower(c);
-			prev_dash = false;
-		} else if ((c == ' ' || c == '-' || c == '_') && !prev_dash) {
-			out_slug[pos++] = '-';
-			prev_dash = true;
-		}
+	md_slugify_heading(text, len, out_slug, cap);
+	if (out_slug && cap > 0 && out_slug[0] == '\0') {
+		snprintf(out_slug, cap, "section");
 	}
-	while (pos > 0 && out_slug[pos - 1] == '-') pos--;
-	out_slug[pos] = '\0';
 }
 
-/** @brief Scan the active buffer for a heading matching anchor slug and jump to it. */
+/** @brief Trim optional CommonMark closing ATX hashes (only when preceded by whitespace). */
+static size_t trim_atx_closing_hashes(const char *s, size_t start, size_t end)
+{
+	size_t te = end;
+	while (te > start && isspace((unsigned char)s[te - 1])) te--;
+	size_t hash_pos = te;
+	while (hash_pos > start && s[hash_pos - 1] == '#') hash_pos--;
+	if (hash_pos < te && (hash_pos == start || isspace((unsigned char)s[hash_pos - 1]))) {
+		te = hash_pos;
+		while (te > start && isspace((unsigned char)s[te - 1])) te--;
+	}
+	return te;
+}
+
+/** @brief Scan the active buffer for a heading matching anchor slug (with duplicate suffixes) and jump to it. */
 static bool jump_to_heading_anchor(Editor *ed, const char *anchor)
 {
 	if (!ed || !anchor || !anchor[0]) return false;
@@ -203,14 +206,19 @@ static bool jump_to_heading_anchor(Editor *ed, const char *anchor)
 	make_heading_slug(anchor, strlen(anchor), target_slug, sizeof(target_slug));
 	if (!target_slug[0]) return false;
 
-	bool in_code = false;
-	char lang[32] = {0};
+	MdFenceState fs;
+	memset(&fs, 0, sizeof(fs));
 	size_t total = buffer_line_count(&ed->buffer);
+
+	char **seen = NULL;
+	size_t seen_count = 0, seen_cap = 0;
+	bool found = false;
+
 	for (size_t r = 0; r < total; ++r) {
 		const char *l = buffer_line(&ed->buffer, r);
 		size_t len = buffer_line_len(&ed->buffer, r);
 		MdParsedLine pl;
-		md_parse_line(l, len, &in_code, lang, sizeof(lang), &pl);
+		md_parse_line_state(l, len, &fs, &pl);
 		if (pl.header_level > 0) {
 			char heading_txt[256];
 			size_t hpos = 0;
@@ -229,20 +237,47 @@ static bool jump_to_heading_anchor(Editor *ed, const char *anchor)
 				}
 			}
 			heading_txt[hpos] = '\0';
-			char slug[128];
-			make_heading_slug(heading_txt, hpos, slug, sizeof(slug));
+			size_t ts = 0;
+			while (ts < hpos && isspace((unsigned char)heading_txt[ts])) ts++;
+			size_t te = trim_atx_closing_hashes(heading_txt, ts, hpos);
+
+			char base_slug[128];
+			make_heading_slug(heading_txt + ts, te - ts, base_slug, sizeof(base_slug));
+
+			size_t dup = 0;
+			for (size_t k = 0; k < seen_count; ++k) {
+				if (strcmp(seen[k], base_slug) == 0) dup++;
+			}
+			if (seen_count >= seen_cap) {
+				size_t nc = seen_cap == 0 ? 16 : seen_cap * 2;
+				char **ns = (char **)realloc(seen, nc * sizeof(char *));
+				if (ns) { seen = ns; seen_cap = nc; }
+			}
+			if (seen_count < seen_cap) {
+				seen[seen_count++] = strdup(base_slug);
+			}
+
+			char slug[160];
+			if (dup == 0) {
+				snprintf(slug, sizeof(slug), "%s", base_slug);
+			} else {
+				snprintf(slug, sizeof(slug), "%s-%zu", base_slug, dup);
+			}
 			md_parsed_line_free(&pl);
 			if (strcmp(slug, target_slug) == 0) {
 				ed->cursor_row = r;
 				ed->cursor_col = 0;
 				ed->target_visual_col = 0;
-				return true;
+				found = true;
+				break;
 			}
-		} else {
-			md_parsed_line_free(&pl);
+			continue;
 		}
+		md_parsed_line_free(&pl);
 	}
-	return false;
+	for (size_t k = 0; k < seen_count; ++k) free(seen[k]);
+	free(seen);
+	return found;
 }
 
 /** @brief Extract the Markdown link URL and optional `#anchor` at the cursor or on the active line. */
@@ -466,7 +501,7 @@ bool editor_insert_file_link(Editor *ed, const char *target_path)
 	}
 
 	char label[256] = {0};
-	uint64_t group = buffer_next_group(&ed->buffer);
+	uint64_t group = editor_begin_undo_group(ed);
 
 	size_t sel_len = 0;
 	char *sel_text = editor_get_selected_text(ed, &sel_len);
@@ -493,7 +528,7 @@ bool editor_insert_file_link(Editor *ed, const char *target_path)
 	buffer_insert_string(&ed->buffer, ed->cursor_row, ed->cursor_col, md_link, link_len, group);
 	ed->cursor_col += link_len;
 	const char *l = buffer_line(&ed->buffer, ed->cursor_row);
-	ed->target_visual_col = utf8_byte_to_col(l, ed->cursor_col);
+	ed->target_visual_col = utf8_byte_to_col_tabs(l, ed->cursor_col, ed->tab_size);
 	ed->rendered_dirty = true;
 	editor_set_status(ed, "Linked: [%s](%s)", label, rel_path);
 	return true;
@@ -604,12 +639,40 @@ bool editor_is_footnote_at_cursor(const Editor *ed)
 	return false;
 }
 
+static bool link_offset_in_inline_code(const char *line, size_t offset)
+{
+	bool in_code = false;
+	for (size_t i = 0; i < offset; ++i) {
+		if (line[i] == '`') {
+			size_t bs = 0, p = i;
+			while (p > 0 && line[p - 1] == '\\') { bs++; p--; }
+			if ((bs % 2) == 0) in_code = !in_code;
+		}
+	}
+	return in_code;
+}
+
+static bool link_row_in_code_fence(const Buffer *buf, size_t target_row)
+{
+	MdFenceState fs;
+	memset(&fs, 0, sizeof(fs));
+	bool res = false;
+	for (size_t r = 0; r <= target_row && r < buffer_line_count(buf); ++r) {
+		MdParsedLine pl;
+		md_parse_line_state(buffer_line(buf, r), buffer_line_len(buf, r), &fs, &pl);
+		if (r == target_row) res = pl.is_code_block;
+		md_parsed_line_free(&pl);
+	}
+	return res;
+}
+
 /** @brief Follow footnote: jump from reference to definition, or definition to first reference. */
 bool editor_follow_footnote(Editor *ed)
 {
 	if (!ed) return false;
 	size_t cur_row = ed->cursor_row;
 	if (cur_row >= buffer_line_count(&ed->buffer)) return false;
+	if (link_row_in_code_fence(&ed->buffer, cur_row)) return false;
 
 	const char *line = buffer_line(&ed->buffer, cur_row);
 	size_t line_len = buffer_line_len(&ed->buffer, cur_row);
@@ -627,22 +690,28 @@ bool editor_follow_footnote(Editor *ed)
 				memcpy(label, line + indent + 2, label_len);
 				label[label_len] = '\0';
 
-				/* Search document from top for the FIRST reference [^<label>] (not followed by ':') */
+				/* Search document from top for the FIRST reference [^<label>] outside code fences/spans */
 				char target_ref[140];
 				snprintf(target_ref, sizeof(target_ref), "[^%s]", label);
 				size_t target_ref_len = strlen(target_ref);
 
+				MdFenceState fs;
+				memset(&fs, 0, sizeof(fs));
 				size_t total_lines = buffer_line_count(&ed->buffer);
 				for (size_t r = 0; r < total_lines; ++r) {
 					const char *l = buffer_line(&ed->buffer, r);
 					size_t llen = buffer_line_len(&ed->buffer, r);
-					if (!l || llen < target_ref_len) continue;
+					MdParsedLine pl;
+					md_parse_line_state(l, llen, &fs, &pl);
+					bool in_cb = pl.is_code_block;
+					md_parsed_line_free(&pl);
+					if (in_cb || !l || llen < target_ref_len) continue;
 
 					const char *pos = l;
 					while ((pos = strstr(pos, target_ref)) != NULL) {
 						size_t match_col = (size_t)(pos - l);
-						/* Make sure it is not followed by ':' (which would be a definition) */
-						if (match_col + target_ref_len < llen && pos[target_ref_len] == ':') {
+						if ((match_col + target_ref_len < llen && pos[target_ref_len] == ':') ||
+							link_offset_in_inline_code(l, match_col)) {
 							pos += target_ref_len;
 							continue;
 						}
@@ -652,7 +721,7 @@ bool editor_follow_footnote(Editor *ed)
 						ed->cursor_row = r;
 						ed->cursor_col = match_col;
 						const char *dest_line = buffer_line(&ed->buffer, r);
-						ed->target_visual_col = utf8_byte_to_col(dest_line, match_col);
+						ed->target_visual_col = utf8_byte_to_col_tabs(dest_line, match_col, ed->tab_size);
 						ed->mark_active = false;
 						ed->rendered_dirty = true;
 						editor_update_scroll(ed, ed->view_rows > 0 ? ed->view_rows : 24);
@@ -667,7 +736,7 @@ bool editor_follow_footnote(Editor *ed)
 		}
 	}
 
-	/* Case 2: Footnote reference on current line: "[^<label>]" */
+	/* Case 2: Footnote reference on current line: "[^<label>]" (ignoring inline code spans) */
 	const char *best_ref = NULL;
 	size_t best_len = 0;
 
@@ -677,6 +746,10 @@ bool editor_follow_footnote(Editor *ed)
 	const char *p = line;
 	while ((p = strstr(p, "[^")) != NULL) {
 		size_t match_col = (size_t)(p - line);
+		if (link_offset_in_inline_code(line, match_col)) {
+			p += 2;
+			continue;
+		}
 		const char *cb = memchr(p + 2, ']', line_len - (size_t)(p + 2 - line));
 		if (cb) {
 			size_t cb_idx = (size_t)(cb - line);
@@ -719,16 +792,22 @@ bool editor_follow_footnote(Editor *ed)
 		memcpy(label, chosen, chosen_len);
 		label[chosen_len] = '\0';
 
-		/* Search document for footnote definition "[^<label>]:" */
+		/* Search document for footnote definition "[^<label>]:" outside code fences */
 		char def_prefix[140];
 		snprintf(def_prefix, sizeof(def_prefix), "[^%s]:", label);
 		size_t def_prefix_len = strlen(def_prefix);
 
+		MdFenceState fs;
+		memset(&fs, 0, sizeof(fs));
 		size_t total_lines = buffer_line_count(&ed->buffer);
 		for (size_t r = 0; r < total_lines; ++r) {
 			const char *l = buffer_line(&ed->buffer, r);
 			size_t llen = buffer_line_len(&ed->buffer, r);
-			if (!l) continue;
+			MdParsedLine pl;
+			md_parse_line_state(l, llen, &fs, &pl);
+			bool in_cb = pl.is_code_block;
+			md_parsed_line_free(&pl);
+			if (in_cb || !l) continue;
 
 			size_t ind = 0;
 			while (ind < llen && (l[ind] == ' ' || l[ind] == '\t')) ind++;
@@ -738,7 +817,7 @@ bool editor_follow_footnote(Editor *ed)
 				ed->cursor_row = r;
 				ed->cursor_col = ind;
 				const char *dest_line = buffer_line(&ed->buffer, r);
-				ed->target_visual_col = utf8_byte_to_col(dest_line, ind);
+				ed->target_visual_col = utf8_byte_to_col_tabs(dest_line, ind, ed->tab_size);
 				ed->mark_active = false;
 				ed->rendered_dirty = true;
 				editor_update_scroll(ed, ed->view_rows > 0 ? ed->view_rows : 24);
@@ -812,11 +891,14 @@ bool editor_follow_link(Editor *ed)
 		}
 	}
 
-	push_link_history(ed);
-
 	struct stat st;
 	if (stat(resolved, &st) == 0 && S_ISREG(st.st_mode)) {
+		push_link_history(ed);
 		if (!buffer_load(&ed->buffer, resolved)) {
+			if (ed->link_history_count > 0) {
+				free(ed->link_history[--ed->link_history_count].file_path);
+				ed->link_history[ed->link_history_count].file_path = NULL;
+			}
 			editor_set_status(ed, "Cannot open linked file: %s", url);
 			return false;
 		}
@@ -824,6 +906,7 @@ bool editor_follow_link(Editor *ed)
 		ed->cursor_col = 0;
 		ed->target_visual_col = 0;
 		ed->scroll_row = 0;
+		ed->scroll_subline = 0;
 		ed->scroll_col = 0;
 		ed->mark_active = false;
 		ed->rendered_dirty = true;
@@ -835,6 +918,7 @@ bool editor_follow_link(Editor *ed)
 	}
 
 	/* Target does not exist yet: open a new buffer at that path so user can author it */
+	push_link_history(ed);
 	buffer_free(&ed->buffer);
 	buffer_init(&ed->buffer);
 	ed->buffer.file_path = strdup(resolved);
@@ -842,6 +926,7 @@ bool editor_follow_link(Editor *ed)
 	ed->cursor_col = 0;
 	ed->target_visual_col = 0;
 	ed->scroll_row = 0;
+	ed->scroll_subline = 0;
 	ed->scroll_col = 0;
 	ed->mark_active = false;
 	ed->rendered_dirty = true;
@@ -885,7 +970,7 @@ bool editor_navigate_back(Editor *ed)
 	size_t line_len = buffer_line_len(&ed->buffer, ed->cursor_row);
 	ed->cursor_col = (entry.cursor_col <= line_len) ? entry.cursor_col : line_len;
 	const char *l = buffer_line(&ed->buffer, ed->cursor_row);
-	ed->target_visual_col = utf8_byte_to_col(l, ed->cursor_col);
+	ed->target_visual_col = utf8_byte_to_col_tabs(l, ed->cursor_col, ed->tab_size);
 	ed->scroll_col = 0;
 	ed->mark_active = false;
 	ed->rendered_dirty = true;
@@ -988,17 +1073,11 @@ bool editor_insert_toc(Editor *ed)
 			}
 			heading_txt[hpos] = '\0';
 
-			/* Trim leading/trailing spaces and optional closing '#' */
+			/* Trim leading/trailing spaces and optional CommonMark closing '#' (only after whitespace) */
 			size_t ts = 0;
 			while (ts < hpos && isspace((unsigned char)heading_txt[ts]))
 				ts++;
-			size_t te = hpos;
-			while (te > ts && isspace((unsigned char)heading_txt[te - 1]))
-				te--;
-			while (te > ts && heading_txt[te - 1] == '#')
-				te--;
-			while (te > ts && isspace((unsigned char)heading_txt[te - 1]))
-				te--;
+			size_t te = trim_atx_closing_hashes(heading_txt, ts, hpos);
 
 			size_t tlen = te - ts;
 			if (tlen > 0) {
@@ -1019,7 +1098,28 @@ bool editor_insert_toc(Editor *ed)
 					}
 					entries[count].level = pl.header_level;
 					snprintf(entries[count].title, sizeof(entries[count].title), "%s", clean);
-					make_heading_slug(clean, tlen, entries[count].slug, sizeof(entries[count].slug));
+					char base_slug[128];
+					make_heading_slug(clean, tlen, base_slug, sizeof(base_slug));
+					size_t dup = 0;
+					for (size_t k = 0; k < count; ++k) {
+						if (strcmp(entries[k].slug, base_slug) == 0) dup++;
+						else {
+							size_t bl = strlen(base_slug);
+							if (strncmp(entries[k].slug, base_slug, bl) == 0 && entries[k].slug[bl] == '-') {
+								bool all_dig = (entries[k].slug[bl + 1] != '\0');
+								for (size_t d = bl + 1; entries[k].slug[d]; ++d) {
+									if (!isdigit((unsigned char)entries[k].slug[d])) { all_dig = false; break; }
+								}
+								if (all_dig) dup++;
+							}
+						}
+					}
+					if (dup == 0) {
+						snprintf(entries[count].slug, sizeof(entries[count].slug), "%s", base_slug);
+					} else {
+						snprintf(entries[count].slug, sizeof(entries[count].slug), "%.*s-%zu",
+								 (int)(sizeof(entries[count].slug) - 24), base_slug, dup);
+					}
 					if (pl.header_level < min_level)
 						min_level = pl.header_level;
 					count++;

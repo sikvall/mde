@@ -23,7 +23,8 @@ static void html_escape(FILE *f, const char *s, size_t len)
 /** @brief Emit inline Markdown spans as HTML5 elements, rewriting internal linked `.md` URLs. */
 static void html_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 							 size_t start_idx, size_t end_idx,
-							 const ExportDocList *docs, size_t doc_idx)
+							 const ExportDocList *docs, size_t doc_idx,
+							 const ExportRefTable *refs)
 {
 	size_t s = start_idx;
 	while (s < end_idx) {
@@ -60,7 +61,14 @@ static void html_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 		if (sp.type == MD_IMAGE_MARKER) {
 			const char *alt, *url;
 			size_t alt_len, url_len;
-			s = extract_link_or_image_span(raw, pl, s, end_idx, &alt, &alt_len, &url, &url_len);
+			bool is_ref = false;
+			s = extract_link_or_image_span_ex(raw, pl, s, end_idx, &alt, &alt_len, &url, &url_len, &is_ref);
+			if (is_ref && refs) {
+				const char *key = (url_len > 0) ? url : alt;
+				size_t key_len = (url_len > 0) ? url_len : alt_len;
+				const char *resolved = export_ref_table_lookup(refs, key, key_len);
+				if (resolved) { url = resolved; url_len = strlen(resolved); }
+			}
 			fputs("<img src=\"", f);
 			html_escape(f, url, url_len);
 			fputs("\" alt=\"", f);
@@ -72,7 +80,14 @@ static void html_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 		if (sp.type == MD_LINK_BRACKET && raw[sp.start] == '[') {
 			const char *ltext, *url;
 			size_t ltext_len, url_len;
-			s = extract_link_or_image_span(raw, pl, s, end_idx, &ltext, &ltext_len, &url, &url_len);
+			bool is_ref = false;
+			s = extract_link_or_image_span_ex(raw, pl, s, end_idx, &ltext, &ltext_len, &url, &url_len, &is_ref);
+			if (is_ref && refs) {
+				const char *key = (url_len > 0) ? url : ltext;
+				size_t key_len = (url_len > 0) ? url_len : ltext_len;
+				const char *resolved = export_ref_table_lookup(refs, key, key_len);
+				if (resolved) { url = resolved; url_len = strlen(resolved); }
+			}
 
 			char frag[128] = {0};
 			ssize_t target_idx = find_linked_doc_index(docs, doc_idx, url, url_len, frag, sizeof(frag));
@@ -81,7 +96,9 @@ static void html_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 				if (frag[0]) {
 					char slug[128];
 					slugify_heading(frag, strlen(frag), slug, sizeof(slug));
-					fprintf(f, "#%s", slug[0] ? slug : docs->nodes[target_idx].anchor_id);
+					fputc('#', f);
+					const char *anch = slug[0] ? slug : docs->nodes[target_idx].anchor_id;
+					html_escape(f, anch, strlen(anch));
 				} else {
 					fprintf(f, "#%s", docs->nodes[target_idx].anchor_id);
 				}
@@ -146,6 +163,13 @@ static void html_close_block(FILE *f, HtmlBlockState *blk)
 static void export_builtin_html_body(FILE *f, const ExportDocList *docs, size_t doc_idx)
 {
 	const Buffer *buf = docs->nodes[doc_idx].buf;
+	EpubMetadata fm_meta;
+	memset(&fm_meta, 0, sizeof(fm_meta));
+	size_t body_start = 0;
+	(void)epub_parse_front_matter(buf, &fm_meta, &body_start);
+
+	ExportRefTable refs;
+	export_ref_table_collect(&refs, buf, body_start);
 
 	HtmlBlockState blk = HTML_BLK_NONE;
 	bool in_code = false;
@@ -153,7 +177,7 @@ static void export_builtin_html_body(FILE *f, const ExportDocList *docs, size_t 
 	char lang[32] = {0};
 
 	size_t nlines = buffer_line_count(buf);
-	for (size_t r = 0; r < nlines; ++r) {
+	for (size_t r = body_start; r < nlines; ++r) {
 		const char *raw = buffer_line(buf, r);
 		size_t len = buffer_line_len(buf, r);
 		bool was_in_code = in_code;
@@ -188,30 +212,32 @@ static void export_builtin_html_body(FILE *f, const ExportDocList *docs, size_t 
 			continue;
 		}
 
-		if (len == 0) {
-			html_close_block(f, &blk);
+		if (len == 0 || pl.is_link_ref_def) {
+			if (len == 0) html_close_block(f, &blk);
 			md_parsed_line_free(&pl);
 			continue;
 		}
 
 		if (pl.header_level > 0) {
 			html_close_block(f, &blk);
-			if (docs->count > 1) {
-				char htxt[256];
-				size_t hpos = 0;
-				for (size_t s = 0; s < pl.span_count; ++s) {
-					if (md_is_header_marker(pl.spans[s].type)) continue;
-					size_t sl = pl.spans[s].end - pl.spans[s].start;
-					if (hpos + sl >= sizeof(htxt) - 1) sl = sizeof(htxt) - 1 - hpos;
-					if (sl > 0) { memcpy(htxt + hpos, raw + pl.spans[s].start, sl); hpos += sl; }
-				}
-				htxt[hpos] = '\0';
-				char slug[128];
-				slugify_heading(htxt, hpos, slug, sizeof(slug));
-				if (slug[0]) fprintf(f, "<a id=\"%s\"></a>", slug);
+			char htxt[256];
+			size_t hpos = 0;
+			for (size_t s = 0; s < pl.span_count; ++s) {
+				if (md_is_header_marker(pl.spans[s].type)) continue;
+				size_t sl = pl.spans[s].end - pl.spans[s].start;
+				if (hpos + sl >= sizeof(htxt) - 1) sl = sizeof(htxt) - 1 - hpos;
+				if (sl > 0) { memcpy(htxt + hpos, raw + pl.spans[s].start, sl); hpos += sl; }
+			}
+			htxt[hpos] = '\0';
+			char slug[128];
+			slugify_heading(htxt, hpos, slug, sizeof(slug));
+			if (slug[0]) {
+				fputs("<a id=\"", f);
+				html_escape(f, slug, strlen(slug));
+				fputs("\"></a>", f);
 			}
 			fprintf(f, "<h%d>", pl.header_level);
-			html_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx);
+			html_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
 			fprintf(f, "</h%d>\n", pl.header_level);
 		} else if (pl.is_hrule) {
 			html_close_block(f, &blk);
@@ -223,8 +249,12 @@ static void export_builtin_html_body(FILE *f, const ExportDocList *docs, size_t 
 			if (pl.span_count > 0) {
 				extract_footnote_def_id(raw, &pl.spans[0], &raw_fn, &id_len);
 			}
-			fprintf(f, "<div class=\"footnote\" id=\"fn-%.*s\"><sup>[%.*s]</sup> ", (int)id_len, raw_fn, (int)id_len, raw_fn);
-			html_write_spans(f, raw, &pl, 1, pl.span_count, docs, doc_idx);
+			fputs("<div class=\"footnote\" id=\"fn-", f);
+			html_escape(f, raw_fn, id_len);
+			fputs("\"><sup>[", f);
+			html_escape(f, raw_fn, id_len);
+			fputs("]</sup> ", f);
+			html_write_spans(f, raw, &pl, 1, pl.span_count, docs, doc_idx, &refs);
 			fputs("</div>\n", f);
 		} else if (pl.is_blockquote) {
 			if (blk != HTML_BLK_QUOTE) {
@@ -233,7 +263,7 @@ static void export_builtin_html_body(FILE *f, const ExportDocList *docs, size_t 
 				blk = HTML_BLK_QUOTE;
 			}
 			fputs("  <p>", f);
-			html_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx);
+			html_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
 			fputs("</p>\n", f);
 		} else if (pl.is_list_item) {
 			HtmlBlockState want = pl.is_task ? HTML_BLK_TASK
@@ -251,7 +281,7 @@ static void export_builtin_html_body(FILE *f, const ExportDocList *docs, size_t 
 			} else {
 				fputs("  <li>", f);
 			}
-			html_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx);
+			html_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
 			fputs("</li>\n", f);
 		} else if (pl.is_table_row) {
 			if (is_table_sep_row(raw, len)) {
@@ -277,7 +307,7 @@ static void export_builtin_html_body(FILE *f, const ExportDocList *docs, size_t 
 				size_t cell_end = s;
 				while (cell_end < pl.span_count && pl.spans[cell_end].type != MD_TABLE_BORDER) cell_end++;
 				fprintf(f, "<%s>", cell_tag);
-				html_write_spans(f, raw, &pl, s, cell_end, docs, doc_idx);
+				html_write_spans(f, raw, &pl, s, cell_end, docs, doc_idx, &refs);
 				fprintf(f, "</%s>", cell_tag);
 				s = cell_end;
 			}
@@ -291,7 +321,7 @@ static void export_builtin_html_body(FILE *f, const ExportDocList *docs, size_t 
 			} else {
 				fputc(' ', f);
 			}
-			html_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx);
+			html_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
 		}
 
 		md_parsed_line_free(&pl);
@@ -299,6 +329,7 @@ static void export_builtin_html_body(FILE *f, const ExportDocList *docs, size_t 
 
 	if (code_tag_open) fputs("</code></pre>\n", f);
 	html_close_block(f, &blk);
+	export_ref_table_free(&refs);
 }
 
 /** @brief Export all collected document nodes to a standalone HTML5 file. */
@@ -311,11 +342,17 @@ bool export_builtin_html(const ExportDocList *docs, const char *out_path,
 		return false;
 	}
 
+	EpubMetadata root_meta;
+	memset(&root_meta, 0, sizeof(root_meta));
+	size_t dummy_start = 0;
+	(void)epub_parse_front_matter(docs->nodes[0].buf, &root_meta, &dummy_start);
+	const char *page_title = root_meta.title[0] ? root_meta.title : docs->nodes[0].title;
+
 	fputs("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n", f);
 	fputs("  <meta charset=\"UTF-8\">\n", f);
 	fputs("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n", f);
 	fputs("  <title>", f);
-	html_escape(f, docs->nodes[0].title, strlen(docs->nodes[0].title));
+	html_escape(f, page_title, strlen(page_title));
 	fputs("</title>\n", f);
 	fputs("  <style>\n"
 		  "    body { font-family: system-ui, -apple-system, sans-serif; line-height: 1.6; max-width: 820px; margin: 2rem auto; padding: 0 1.25rem; color: #222; }\n"
@@ -343,6 +380,10 @@ bool export_builtin_html(const ExportDocList *docs, const char *out_path,
 	}
 
 	fputs("</body>\n</html>\n", f);
-	fclose(f);
-	return true;
+	bool ok = (ferror(f) == 0);
+	if (fclose(f) != 0) ok = false;
+	if (!ok) {
+		set_str(err_msg, err_cap, "I/O error while writing HTML file");
+	}
+	return ok;
 }

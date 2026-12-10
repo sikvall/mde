@@ -45,7 +45,7 @@ bool ui_dialog_settings(Editor *ed)
 
 	int rows, cols;
 	getmaxyx(stdscr, rows, cols);
-	int box_h = 16;
+	int box_h = 17;
 	int box_w = 60;
 	if (box_h > rows - 2)
 		box_h = rows - 2;
@@ -74,6 +74,7 @@ bool ui_dialog_settings(Editor *ed)
 
 	char col_buf[16];
 	snprintf(col_buf, sizeof(col_buf), "%d", wrap_col);
+	char err_msg[96] = {0};
 
 	int selected = 0;
 	bool saved = false;
@@ -150,6 +151,12 @@ bool ui_dialog_settings(Editor *ed)
 				wattroff(win, COLOR_PAIR(CP_HELP_BOX));
 		}
 
+		if (err_msg[0] && box_h - 4 > 4 + SET_COUNT - 1) {
+			wattron(win, COLOR_PAIR(CP_STATUS_BAR_DIRTY) | A_BOLD);
+			mvwaddnstr(win, box_h - 4, 2, err_msg, box_w - 4);
+			wattroff(win, COLOR_PAIR(CP_STATUS_BAR_DIRTY) | A_BOLD);
+		}
+
 		draw_box_hrule(win, box_h - 3, box_w);
 		wattron(win, COLOR_PAIR(CP_MARKER) | A_DIM);
 		const char *footer = "↑/↓: Select │ ←/→/Space: Change │ Enter/^S: Save │ Esc: Cancel";
@@ -164,12 +171,37 @@ bool ui_dialog_settings(Editor *ed)
 		int ch = wgetch(win);
 		if (ch == ERR)
 			continue;
+		if (ch == KEY_RESIZE) {
+			delwin(win);
+			ed->rendered_dirty = true;
+			erase();
+			ui_draw(ed);
+			getmaxyx(stdscr, rows, cols);
+			box_h = 17;
+			box_w = 60;
+			if (box_h > rows - 2) box_h = rows - 2;
+			if (box_w > cols - 2) box_w = cols - 2;
+			if (box_h < 12) box_h = rows > 0 ? rows : 12;
+			if (box_w < 40) box_w = cols > 0 ? cols : 40;
+			start_y = (rows - box_h) / 2;
+			start_x = (cols - box_w) / 2;
+			if (start_y < 0) start_y = 0;
+			if (start_x < 0) start_x = 0;
+			win = newwin(box_h, box_w, start_y, start_x);
+			if (!win) return false;
+			keypad(win, TRUE);
+			wbkgd(win, COLOR_PAIR(CP_HELP_BOX));
+			curs_set(0);
+			continue;
+		}
+		err_msg[0] = '\0';
 
 		if (ch == 27 || ch == CTRL_KEY('c') || ch == 'q' || ch == 'Q') {
 			break;
 		} else if (ch == '\n' || ch == '\r' || ch == CTRL_KEY('s')) {
 			int parsed_col = 0;
 			if (!editor_parse_wrap_col(col_buf[0] ? col_buf : "0", &parsed_col)) {
+				snprintf(err_msg, sizeof(err_msg), "Invalid wrap column (use 0 or 20-255)");
 				editor_set_status(ed, "Invalid wrap column (use 0 or 20-255)");
 				continue;
 			}

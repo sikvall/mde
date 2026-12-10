@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Non-interactive CLI, EPUB, and PTY smoke test suite for mde / md2epub."""
+
+import os
+import pty
+import select
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import fcntl
+import time
+import zipfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MDE = os.path.join(ROOT, "bin", "mde")
+MD2EPUB = os.path.join(ROOT, "bin", "md2epub")
+
+passed = 0
+failed = 0
+
+
+def check(cond, msg):
+    global passed, failed
+    if cond:
+        print(f"  [PASS] {msg}")
+        passed += 1
+    else:
+        print(f"  [FAIL] {msg}")
+        failed += 1
+
+
+def test_cli():
+    print("--- Testing CLI & Standalone md2epub Integration ---")
+    r = subprocess.run([MDE, "--version"], capture_output=True, text=True, timeout=5)
+    check(r.returncode == 0 and "0.2.2" in r.stdout, "mde --version exits 0 and prints 0.2.2")
+
+    r = subprocess.run([MDE, "--no-such-flag"], capture_output=True, text=True, timeout=5)
+    check(r.returncode != 0, "mde rejects unknown --no-such-flag with non-zero exit")
+
+    r = subprocess.run([MD2EPUB, "--version"], capture_output=True, text=True, timeout=5)
+    check(r.returncode == 0 and "0.2.2" in r.stdout, "md2epub --version exits 0 and prints 0.2.2")
+
+    tmpdir = tempfile.mkdtemp(prefix="mde_cli_test_")
+    try:
+        out_epub = os.path.join(tmpdir, "book.epub")
+        book_md = os.path.join(ROOT, "examples", "book", "main.md")
+        r = subprocess.run([MD2EPUB, "-q", book_md, "-o", out_epub],
+                           capture_output=True, text=True, timeout=10)
+        check(r.returncode == 0 and os.path.isfile(out_epub), "md2epub builds examples/book/main.md")
+        if os.path.isfile(out_epub):
+            with zipfile.ZipFile(out_epub, "r") as zf:
+                ch1 = zf.read("EPUB/ch001.xhtml").decode("utf-8", errors="replace")
+                check('href="ch002.xhtml"' in ch1 and 'href="ch003.xhtml"' in ch1 and 'href="ch004.xhtml"' in ch1,
+                      "Book EPUB ch001.xhtml links forward to ch002/ch003/ch004.xhtml")
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def set_pty_size(fd, rows, cols):
+    winsize = struct.pack("HHHH", rows, cols, 0, 0)
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, winsize)
+
+
+def drain_pty(fd, duration=0.15):
+    end = time.time() + duration
+    out = b""
+    while time.time() < end:
+        r, _, _ = select.select([fd], [], [], 0.03)
+        if r:
+            try:
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    break
+                out += chunk
+            except OSError:
+                break
+    return out
+
+
+def test_pty_smoke():
+    print("--- Testing PTY TUI Smoke (Resize, Dialogs, Clean Exit) ---")
+    tmpdir = tempfile.mkdtemp(prefix="mde_pty_test_")
+    try:
+        sample = os.path.join(tmpdir, "note.md")
+        with open(sample, "w", encoding="utf-8") as f:
+            f.write("# Hello\n\nSome text here.\n")
+
+        env = os.environ.copy()
+        env["TERM"] = "xterm-256color"
+        env["XDG_CONFIG_HOME"] = tmpdir
+
+        master, slave = pty.openpty()
+        set_pty_size(slave, 15, 80)
+
+        proc = subprocess.Popen(
+            [MDE, sample],
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            env=env,
+            close_fds=True,
+        )
+        os.close(slave)
+
+        try:
+            out = drain_pty(master, 0.25)
+            check(len(out) > 0, "mde starts and renders TUI frame in 15x80 PTY")
+
+            # Open Stats dialog (Alt+D), resize PTY to 13x70, close with Esc
+            os.write(master, b"\x1bd")
+            drain_pty(master, 0.15)
+            set_pty_size(master, 13, 70)
+            drain_pty(master, 0.1)
+            os.write(master, b"\x1b")
+            drain_pty(master, 0.15)
+
+            # Open Export dialog (Alt+E) at small height 13, close with Esc
+            os.write(master, b"\x1be")
+            drain_pty(master, 0.15)
+            os.write(master, b"\x1b")
+            drain_pty(master, 0.15)
+
+            # Quit cleanly with Ctrl+X
+            os.write(master, b"\x18")
+            try:
+                rc = proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                rc = -1
+            check(rc == 0, f"mde exited cleanly via Ctrl+X after dialogs & resize (rc={rc})")
+        finally:
+            os.close(master)
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def main():
+    test_cli()
+    test_pty_smoke()
+    print(f"CLI/PTY Smoke Results: {passed} / {passed + failed} passed")
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

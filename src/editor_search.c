@@ -39,15 +39,23 @@ static bool find_in_line(const char *line, size_t start_off,
 			 size_t *out_col, size_t *out_len)
 {
 	if (compiled_re) {
-		regmatch_t pm;
-		int eflags = (start_off > 0) ? REG_NOTBOL : 0;
-		if (regexec(compiled_re, line + start_off, 1, &pm, eflags) == 0 && pm.rm_so >= 0) {
-			size_t mlen = (size_t)(pm.rm_eo - pm.rm_so);
-			if (mlen == 0)
+		size_t line_len = strlen(line);
+		size_t off = start_off;
+		while (off <= line_len) {
+			regmatch_t pm;
+			int eflags = (off > 0) ? REG_NOTBOL : 0;
+			if (regexec(compiled_re, line + off, 1, &pm, eflags) != 0 || pm.rm_so < 0) {
 				return false;
-			*out_col = start_off + (size_t)pm.rm_so;
-			*out_len = mlen;
-			return true;
+			}
+			size_t mcol = off + (size_t)pm.rm_so;
+			size_t mlen = (size_t)(pm.rm_eo - pm.rm_so);
+			if (mlen > 0) {
+				*out_col = mcol;
+				*out_len = mlen;
+				return true;
+			}
+			if (mcol >= line_len) return false;
+			off = utf8_next_char(line, mcol, line_len);
 		}
 		return false;
 	}
@@ -97,8 +105,13 @@ bool editor_search_find_next(Editor *ed, const char *query, bool forward)
 			size_t line_len = strlen(line);
 			size_t search_off = 0;
 			if (step == 0) {
-				if (start_col + 1 < line_len) {
-					search_off = start_col + 1;
+				if (start_col < line_len) {
+					size_t next_off = utf8_next_char(line, start_col, line_len);
+					if (next_off < line_len) {
+						search_off = next_off;
+					} else {
+						continue;
+					}
 				} else {
 					continue;
 				}
@@ -109,7 +122,7 @@ bool editor_search_find_next(Editor *ed, const char *query, bool forward)
 			    (step < total_lines || mcol <= start_col)) {
 				ed->cursor_row = r;
 				ed->cursor_col = mcol;
-				ed->target_visual_col = utf8_byte_to_col(line, ed->cursor_col);
+				ed->target_visual_col = utf8_byte_to_col_tabs(line, ed->cursor_col, ed->tab_size);
 				ed->search_match_row = r;
 				ed->search_match_col = mcol;
 				ed->search_match_len = mlen;
@@ -142,7 +155,7 @@ bool editor_search_find_next(Editor *ed, const char *query, bool forward)
 					found_any = true;
 					best_col = mcol;
 					best_len = mlen;
-					curr_off = mcol + 1;
+					curr_off = utf8_next_char(line, mcol, line_len);
 				} else {
 					break;
 				}
@@ -150,7 +163,7 @@ bool editor_search_find_next(Editor *ed, const char *query, bool forward)
 			if (found_any) {
 				ed->cursor_row = r;
 				ed->cursor_col = best_col;
-				ed->target_visual_col = utf8_byte_to_col(line, ed->cursor_col);
+				ed->target_visual_col = utf8_byte_to_col_tabs(line, ed->cursor_col, ed->tab_size);
 				ed->search_match_row = r;
 				ed->search_match_col = best_col;
 				ed->search_match_len = best_len;
@@ -163,6 +176,8 @@ bool editor_search_find_next(Editor *ed, const char *query, bool forward)
 	}
 
 	if (re_ptr) regfree(&re);
+	ed->search_active = false;
+	ed->search_match_len = 0;
 	editor_set_status(ed, "Search: '%s' not found", query);
 	return false;
 }
@@ -216,7 +231,7 @@ bool editor_search_find_from(Editor *ed, const char *query,
 			ed->search_active = true;
 			ed->cursor_row = r;
 			ed->cursor_col = mcol;
-			ed->target_visual_col = utf8_byte_to_col(line, ed->cursor_col);
+			ed->target_visual_col = utf8_byte_to_col_tabs(line, ed->cursor_col, ed->tab_size);
 			ed->search_match_row = r;
 			ed->search_match_col = mcol;
 			ed->search_match_len = mlen;
@@ -243,7 +258,9 @@ bool editor_replace_current_match(Editor *ed, const char *replacement, uint64_t 
 	if (col + mlen > line_len) return false;
 
 	if (group == 0) {
-		group = buffer_next_group(&ed->buffer);
+		group = editor_begin_undo_group(ed);
+	} else {
+		editor_break_undo_group(ed);
 	}
 
 	size_t rlen = strlen(replacement);
@@ -254,7 +271,9 @@ bool editor_replace_current_match(Editor *ed, const char *replacement, uint64_t 
 
 	ed->cursor_row = row;
 	ed->cursor_col = col + rlen;
-	ed->target_visual_col = utf8_byte_to_col(buffer_line(&ed->buffer, row), ed->cursor_col);
+	editor_sync_target_col(ed);
+	ed->search_active = false;
+	ed->search_match_len = 0;
 	ed->mark_active = false;
 	ed->rendered_dirty = true;
 	return true;
@@ -266,7 +285,7 @@ size_t editor_replace_all(Editor *ed, const char *query, const char *replacement
 	if (!ed || !query || !*query || !replacement) return 0;
 	editor_touch_key(ed);
 
-	uint64_t group = buffer_next_group(&ed->buffer);
+	uint64_t group = editor_begin_undo_group(ed);
 	size_t count = 0;
 	size_t row = 0;
 	size_t col = 0;

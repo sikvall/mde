@@ -33,6 +33,11 @@ size_t utf8_char_len(unsigned char c);
 int utf8_visual_width(const char *str, size_t byte_len);
 
 /**
+ * @brief Compute visual display width using configurable tab_size (aligned to col 0).
+ */
+int utf8_visual_width_tabs(const char *str, size_t byte_len, int tab_size);
+
+/**
  * @brief Compute the visual display width of a substring range [byte_start, byte_end).
  * @param str The UTF-8 string pointer.
  * @param byte_start Start offset in bytes.
@@ -40,6 +45,12 @@ int utf8_visual_width(const char *str, size_t byte_len);
  * @return Visual columns occupied by the specified byte range.
  */
 int utf8_visual_width_range(const char *str, size_t byte_start, size_t byte_end);
+
+/**
+ * @brief Compute display width of [byte_start, byte_end) starting at visual column start_col with tab_size.
+ */
+int utf8_visual_width_range_tabs(const char *str, size_t byte_start, size_t byte_end,
+								 int start_col, int tab_size);
 
 /**
  * @brief Convert a byte offset in a UTF-8 string to a 0-indexed visual screen column.
@@ -50,12 +61,22 @@ int utf8_visual_width_range(const char *str, size_t byte_start, size_t byte_end)
 int utf8_byte_to_col(const char *str, size_t byte_offset);
 
 /**
+ * @brief Convert a byte offset to visual column using configurable tab_size.
+ */
+int utf8_byte_to_col_tabs(const char *str, size_t byte_offset, int tab_size);
+
+/**
  * @brief Convert a 0-indexed visual screen column to the closest valid byte offset.
  * @param str The UTF-8 string.
  * @param target_col Target visual column.
  * @return Byte offset within str.
  */
 size_t utf8_col_to_byte(const char *str, int target_col);
+
+/**
+ * @brief Convert a visual screen column to byte offset using configurable tab_size.
+ */
+size_t utf8_col_to_byte_tabs(const char *str, int target_col, int tab_size);
 
 /**
  * @brief Move a byte offset backward to the preceding UTF-8 character boundary.

@@ -13,6 +13,33 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <limits.h>
+#include <errno.h>
+
+static bool parse_strict_int(const char *s, int min_val, int max_val, int *out)
+{
+	if (!s || !s[0] || !out) return false;
+	errno = 0;
+	char *end = NULL;
+	long v = strtol(s, &end, 10);
+	if (errno != 0 || end == s || *end != '\0') return false;
+	if (v < (long)min_val || v > (long)max_val) return false;
+	*out = (int)v;
+	return true;
+}
+
+static bool parse_strict_bool(const char *s, bool *out)
+{
+	if (!s || !out) return false;
+	if (strcasecmp(s, "true") == 0 || strcmp(s, "1") == 0) {
+		*out = true;
+		return true;
+	}
+	if (strcasecmp(s, "false") == 0 || strcmp(s, "0") == 0) {
+		*out = false;
+		return true;
+	}
+	return false;
+}
 
 void config_init_defaults(MdeConfig *cfg)
 {
@@ -95,8 +122,9 @@ bool config_load(MdeConfig *cfg)
 	FILE *f = fopen(path, "r");
 	if (!f) return false;
 
-	char line[256];
-	while (fgets(line, sizeof(line), f)) {
+	char *line = NULL;
+	size_t line_cap = 0;
+	while (getline(&line, &line_cap, f) != -1) {
 		char *p = line;
 		while (*p && isspace((unsigned char)*p)) p++;
 		if (*p == '#' || *p == '\0') continue;
@@ -125,20 +153,32 @@ bool config_load(MdeConfig *cfg)
 				cfg->wrap_mode = WRAP_MODE_OFF;
 			}
 		} else if (strcmp(key, "wrap_col") == 0) {
-			cfg->wrap_col = atoi(val);
+			int v = 0;
+			if (parse_strict_int(val, MDE_WRAP_COL_OFF, MDE_WRAP_COL_MAX, &v) &&
+				(v == MDE_WRAP_COL_OFF || v >= MDE_WRAP_COL_MIN)) {
+				cfg->wrap_col = v;
+			}
 		} else if (strcmp(key, "tab_size") == 0) {
-			cfg->tab_size = atoi(val);
+			int v = 0;
+			if (parse_strict_int(val, MDE_TAB_SIZE_MIN, MDE_TAB_SIZE_MAX, &v)) {
+				cfg->tab_size = v;
+			}
 		} else if (strcmp(key, "make_backup") == 0) {
-			cfg->make_backup = (strcmp(val, "true") == 0 || strcmp(val, "1") == 0);
+			(void)parse_strict_bool(val, &cfg->make_backup);
 		} else if (strcmp(key, "view_mode") == 0) {
-			cfg->view_mode = atoi(val);
+			int v = 0;
+			if (parse_strict_int(val, 0, 2, &v)) {
+				cfg->view_mode = v;
+			}
 		} else if (strcmp(key, "show_keybindings") == 0) {
-			cfg->show_keybindings = (strcmp(val, "true") == 0 || strcmp(val, "1") == 0);
+			(void)parse_strict_bool(val, &cfg->show_keybindings);
 		}
 	}
 
-	fclose(f);
-	return true;
+	bool ok = (ferror(f) == 0);
+	free(line);
+	if (fclose(f) != 0) ok = false;
+	return ok;
 }
 
 bool config_save(const MdeConfig *cfg)
@@ -151,17 +191,22 @@ bool config_save(const MdeConfig *cfg)
 	FILE *f = fopen(path, "w");
 	if (!f) return false;
 
-	fprintf(f, "# mde configuration\n");
 	const char *mode_str = "soft";
 	if (cfg->wrap_mode == WRAP_MODE_HARD) mode_str = "hard";
 	else if (cfg->wrap_mode == WRAP_MODE_OFF) mode_str = "off";
-	fprintf(f, "wrap_mode=%s\n", mode_str);
-	fprintf(f, "wrap_col=%d\n", cfg->wrap_col);
-	fprintf(f, "tab_size=%d\n", cfg->tab_size);
-	fprintf(f, "make_backup=%s\n", cfg->make_backup ? "true" : "false");
-	fprintf(f, "view_mode=%d\n", cfg->view_mode);
-	fprintf(f, "show_keybindings=%s\n", cfg->show_keybindings ? "true" : "false");
 
-	fclose(f);
-	return true;
+	bool ok = true;
+	if (fprintf(f, "# mde configuration\n") < 0 ||
+		fprintf(f, "wrap_mode=%s\n", mode_str) < 0 ||
+		fprintf(f, "wrap_col=%d\n", cfg->wrap_col) < 0 ||
+		fprintf(f, "tab_size=%d\n", cfg->tab_size) < 0 ||
+		fprintf(f, "make_backup=%s\n", cfg->make_backup ? "true" : "false") < 0 ||
+		fprintf(f, "view_mode=%d\n", cfg->view_mode) < 0 ||
+		fprintf(f, "show_keybindings=%s\n", cfg->show_keybindings ? "true" : "false") < 0 ||
+		fflush(f) != 0) {
+		ok = false;
+	}
+
+	if (fclose(f) != 0) ok = false;
+	return ok;
 }

@@ -96,10 +96,15 @@ static void draw_column_ruler(Editor *ed, int start_col, int width, int screen_y
 	}
 
 	const char *cur_line = buffer_line(&ed->buffer, ed->cursor_row);
-	int cursor_vcol = utf8_byte_to_col(cur_line, ed->cursor_col);
-
 	int content_w = width - gutter_w;
 	if (content_w <= 0) return;
+	int cursor_vcol = 0;
+	if (ed->wrap_mode == WRAP_MODE_SOFT) {
+		editor_soft_wrap_locate(ed, ed->cursor_row, ed->cursor_col, content_w, NULL, &cursor_vcol);
+		if (cursor_vcol >= content_w) cursor_vcol = content_w - 1;
+	} else {
+		cursor_vcol = utf8_byte_to_col_tabs(cur_line, ed->cursor_col, ed->tab_size);
+	}
 	int render_x = start_col + gutter_w;
 
 	for (int i = 0; i < content_w; ++i) {
@@ -132,6 +137,25 @@ static void draw_column_ruler(Editor *ed, int start_col, int width, int screen_y
 			attron(COLOR_PAIR(CP_RULER) | A_DIM);
 			mvaddstr(screen_y, render_x + i, "·");
 			attroff(COLOR_PAIR(CP_RULER) | A_DIM);
+		}
+	}
+}
+
+/**
+ * @brief Draw a single UTF-8 character or tab-expanded spaces at (y, x), clipped to max_x.
+ */
+static void ui_draw_glyph_or_tab(int y, int x, int max_x, const char *text, size_t ch_len, int ch_w)
+{
+	if (x >= max_x || ch_w <= 0) return;
+	if (ch_len > 0 && text[0] == '\t') {
+		for (int i = 0; i < ch_w && x + i < max_x; ++i) {
+			mvaddch(y, x + i, ' ');
+		}
+	} else if (x + ch_w <= max_x) {
+		mvaddnstr(y, x, text, (int)ch_len);
+	} else {
+		for (int i = 0; x + i < max_x; ++i) {
+			mvaddch(y, x + i, ' ');
 		}
 	}
 }
@@ -187,30 +211,41 @@ static void draw_editor_pane(Editor *ed, int start_col, int width, int start_row
 
 			if (row_idx < total_lines) {
 				bool is_cur_row = (row_idx == ed->cursor_row);
-
-				/* Draw gutter & line number with active line marker */
-				if (is_cur_row) {
-					attron(COLOR_PAIR(CP_GUTTER_MARKER) | A_BOLD);
-					mvaddstr(screen_y, start_col, "▶");
-					mvprintw(screen_y, start_col + 1, " %*zu ", num_w, row_idx + 1);
-					attroff(COLOR_PAIR(CP_GUTTER_MARKER) | A_BOLD);
-				} else {
-					attron(COLOR_PAIR(CP_LINE_NUM));
-					mvprintw(screen_y, start_col, "  %*zu ", num_w, row_idx + 1);
-					attroff(COLOR_PAIR(CP_LINE_NUM));
-				}
-
-				attron(COLOR_PAIR(CP_DIVIDER));
-				mvaddstr(screen_y, start_col + gutter_w - 2, "│ ");
-				attroff(COLOR_PAIR(CP_DIVIDER));
+				int start_subline = (row_idx == ed->scroll_row && ed->scroll_subline > 0) ? ed->scroll_subline : 0;
+				int line_vrows = editor_line_visual_rows(ed, row_idx, content_w);
+				if (start_subline >= line_vrows) start_subline = line_vrows - 1;
 
 				const char *raw = buffer_line(&ed->buffer, row_idx);
 				size_t raw_len = buffer_line_len(&ed->buffer, row_idx);
 
 				MdParsedLine pl;
 				md_parse_line(raw, raw_len, &in_code_block, code_lang, sizeof(code_lang), &pl);
+				if (pl.is_table_row && row_idx + 1 < total_lines &&
+					md_is_table_separator(buffer_line(&ed->buffer, row_idx + 1),
+										  buffer_line_len(&ed->buffer, row_idx + 1))) {
+					md_promote_table_header(&pl);
+				}
 
-				int render_x = start_col + gutter_w;
+				int cur_subline = 0;
+				int cur_sub_col = 0;
+				bool drew_gutter = false;
+
+				if (start_subline == 0) {
+					if (is_cur_row) {
+						attron(COLOR_PAIR(CP_GUTTER_MARKER) | A_BOLD);
+						mvaddstr(screen_y, start_col, "▶");
+						mvprintw(screen_y, start_col + 1, " %*zu ", num_w, row_idx + 1);
+						attroff(COLOR_PAIR(CP_GUTTER_MARKER) | A_BOLD);
+					} else {
+						attron(COLOR_PAIR(CP_LINE_NUM));
+						mvprintw(screen_y, start_col, "  %*zu ", num_w, row_idx + 1);
+						attroff(COLOR_PAIR(CP_LINE_NUM));
+					}
+					attron(COLOR_PAIR(CP_DIVIDER));
+					mvaddstr(screen_y, start_col + gutter_w - 2, "│ ");
+					attroff(COLOR_PAIR(CP_DIVIDER));
+					drew_gutter = true;
+				}
 
 				for (size_t s = 0; s < pl.span_count; ++s) {
 					MdSpan *sp = &pl.spans[s];
@@ -221,54 +256,83 @@ static void draw_editor_pane(Editor *ed, int start_col, int width, int start_row
 					while (byte_pos < sp->end) {
 						size_t ch_len = utf8_char_len((unsigned char)raw[byte_pos]);
 						if (byte_pos + ch_len > sp->end) ch_len = sp->end - byte_pos;
-						int ch_w = utf8_visual_width_range(raw, byte_pos, byte_pos + ch_len);
+						int ch_w = utf8_visual_width_range_tabs(raw, byte_pos, byte_pos + ch_len,
+																cur_sub_col, ed->tab_size);
 
-						if (render_x + ch_w > start_col + width) {
-							while (render_x < start_col + width) {
-								mvaddch(screen_y, render_x++, ' ');
+						if (cur_sub_col > 0 && cur_sub_col + ch_w > content_w) {
+							if (cur_subline >= start_subline) {
+								int pad_x = start_col + gutter_w + cur_sub_col;
+								while (pad_x < start_col + width) {
+									mvaddch(screen_y, pad_x++, ' ');
+								}
+								screen_y++;
+								if (screen_y >= text_start_y + text_height) {
+									break;
+								}
 							}
-							screen_y++;
-							if (screen_y >= text_start_y + text_height) {
-								break;
+							cur_subline++;
+							cur_sub_col = 0;
+							ch_w = utf8_visual_width_range_tabs(raw, byte_pos, byte_pos + ch_len,
+																0, ed->tab_size);
+							if (cur_subline >= start_subline) {
+								if (!drew_gutter) {
+									if (is_cur_row) {
+										attron(COLOR_PAIR(CP_GUTTER_MARKER) | A_BOLD);
+										mvaddstr(screen_y, start_col, "▶");
+										mvprintw(screen_y, start_col + 1, " %*zu ", num_w, row_idx + 1);
+										attroff(COLOR_PAIR(CP_GUTTER_MARKER) | A_BOLD);
+									} else {
+										attron(COLOR_PAIR(CP_LINE_NUM));
+										mvprintw(screen_y, start_col, "  %*zu ", num_w, row_idx + 1);
+										attroff(COLOR_PAIR(CP_LINE_NUM));
+									}
+									drew_gutter = true;
+								} else {
+									attron(COLOR_PAIR(CP_LINE_NUM) | A_DIM);
+									mvprintw(screen_y, start_col, "  %*s ", num_w, "·");
+									attroff(COLOR_PAIR(CP_LINE_NUM) | A_DIM);
+								}
+								attron(COLOR_PAIR(CP_DIVIDER));
+								mvaddstr(screen_y, start_col + gutter_w - 2, "│ ");
+								attroff(COLOR_PAIR(CP_DIVIDER));
+								attron(a);
 							}
-							attron(COLOR_PAIR(CP_LINE_NUM) | A_DIM);
-							mvprintw(screen_y, start_col, "  %*s ", num_w, "·");
-							attroff(COLOR_PAIR(CP_LINE_NUM) | A_DIM);
-							attron(COLOR_PAIR(CP_DIVIDER));
-							mvaddstr(screen_y, start_col + gutter_w - 2, "│ ");
-							attroff(COLOR_PAIR(CP_DIVIDER));
-							attron(a);
-							render_x = start_col + gutter_w;
 						}
 
-						bool is_sel = false;
-						if (has_selection) {
-							if (row_idx > sel_s_row && row_idx < sel_e_row) {
-								is_sel = true;
-							} else if (sel_s_row == sel_e_row && row_idx == sel_s_row) {
-								is_sel = (byte_pos >= sel_s_col && byte_pos < sel_e_col);
-							} else if (row_idx == sel_s_row) {
-								is_sel = (byte_pos >= sel_s_col);
-							} else if (row_idx == sel_e_row) {
-								is_sel = (byte_pos < sel_e_col);
+						if (cur_subline >= start_subline) {
+							int render_x = start_col + gutter_w + cur_sub_col;
+							bool is_sel = false;
+							if (has_selection) {
+								if (row_idx > sel_s_row && row_idx < sel_e_row) {
+									is_sel = true;
+								} else if (sel_s_row == sel_e_row && row_idx == sel_s_row) {
+									is_sel = (byte_pos >= sel_s_col && byte_pos < sel_e_col);
+								} else if (row_idx == sel_s_row) {
+									is_sel = (byte_pos >= sel_s_col);
+								} else if (row_idx == sel_e_row) {
+									is_sel = (byte_pos < sel_e_col);
+								}
+							}
+
+							if (is_sel) {
+								attron(A_REVERSE);
+								ui_draw_glyph_or_tab(screen_y, render_x, start_col + width,
+													 raw + byte_pos, ch_len, ch_w);
+								attroff(A_REVERSE);
+							} else if (ed->search_active && row_idx == ed->search_match_row &&
+								byte_pos >= ed->search_match_col &&
+								byte_pos < ed->search_match_col + ed->search_match_len) {
+								attron(COLOR_PAIR(CP_SEARCH_CUR) | A_BOLD);
+								ui_draw_glyph_or_tab(screen_y, render_x, start_col + width,
+													 raw + byte_pos, ch_len, ch_w);
+								attroff(COLOR_PAIR(CP_SEARCH_CUR) | A_BOLD);
+								attron(a);
+							} else {
+								ui_draw_glyph_or_tab(screen_y, render_x, start_col + width,
+													 raw + byte_pos, ch_len, ch_w);
 							}
 						}
-
-						if (is_sel) {
-							attron(A_REVERSE);
-							mvaddnstr(screen_y, render_x, raw + byte_pos, (int)ch_len);
-							attroff(A_REVERSE);
-						} else if (ed->search_active && row_idx == ed->search_match_row &&
-							byte_pos >= ed->search_match_col &&
-							byte_pos < ed->search_match_col + ed->search_match_len) {
-							attron(COLOR_PAIR(CP_SEARCH_CUR) | A_BOLD);
-							mvaddnstr(screen_y, render_x, raw + byte_pos, (int)ch_len);
-							attroff(COLOR_PAIR(CP_SEARCH_CUR) | A_BOLD);
-							attron(a);
-						} else {
-							mvaddnstr(screen_y, render_x, raw + byte_pos, (int)ch_len);
-						}
-						render_x += ch_w;
+						cur_sub_col += ch_w;
 						byte_pos += ch_len;
 					}
 
@@ -277,6 +341,22 @@ static void draw_editor_pane(Editor *ed, int start_col, int width, int start_row
 				}
 
 				if (screen_y < text_start_y + text_height) {
+					if (!drew_gutter) {
+						if (is_cur_row) {
+							attron(COLOR_PAIR(CP_GUTTER_MARKER) | A_BOLD);
+							mvaddstr(screen_y, start_col, "▶");
+							mvprintw(screen_y, start_col + 1, " %*zu ", num_w, row_idx + 1);
+							attroff(COLOR_PAIR(CP_GUTTER_MARKER) | A_BOLD);
+						} else {
+							attron(COLOR_PAIR(CP_LINE_NUM));
+							mvprintw(screen_y, start_col, "  %*zu ", num_w, row_idx + 1);
+							attroff(COLOR_PAIR(CP_LINE_NUM));
+						}
+						attron(COLOR_PAIR(CP_DIVIDER));
+						mvaddstr(screen_y, start_col + gutter_w - 2, "│ ");
+						attroff(COLOR_PAIR(CP_DIVIDER));
+					}
+					int render_x = start_col + gutter_w + cur_sub_col;
 					bool newline_selected = (has_selection && row_idx >= sel_s_row && row_idx < sel_e_row);
 					if (newline_selected && render_x < start_col + width) {
 						attron(A_REVERSE);
@@ -341,6 +421,11 @@ static void draw_editor_pane(Editor *ed, int start_col, int width, int start_row
 
 			MdParsedLine pl;
 			md_parse_line(raw, raw_len, &in_code_block, code_lang, sizeof(code_lang), &pl);
+			if (pl.is_table_row && row_idx + 1 < total_lines &&
+				md_is_table_separator(buffer_line(&ed->buffer, row_idx + 1),
+									  buffer_line_len(&ed->buffer, row_idx + 1))) {
+				md_promote_table_header(&pl);
+			}
 
 			int cur_vcol = 0;
 			int render_x = start_col + gutter_w;
@@ -355,9 +440,10 @@ static void draw_editor_pane(Editor *ed, int start_col, int width, int start_row
 				while (byte_pos < sp->end && render_x < start_col + width) {
 					size_t ch_len = utf8_char_len((unsigned char)raw[byte_pos]);
 					if (byte_pos + ch_len > sp->end) ch_len = sp->end - byte_pos;
-					int ch_w = utf8_visual_width_range(raw, byte_pos, byte_pos + ch_len);
+					int ch_w = utf8_visual_width_range_tabs(raw, byte_pos, byte_pos + ch_len,
+															cur_vcol, ed->tab_size);
 
-					if (cur_vcol >= (int)ed->scroll_col && render_x + ch_w <= start_col + width) {
+					if (cur_vcol + ch_w > (int)ed->scroll_col) {
 						bool is_sel = false;
 						if (has_selection) {
 							if (row_idx > sel_s_row && row_idx < sel_e_row) {
@@ -370,23 +456,32 @@ static void draw_editor_pane(Editor *ed, int start_col, int width, int start_row
 								is_sel = (byte_pos < sel_e_col);
 							}
 						}
+						bool is_search_hl = (!is_sel && ed->search_active && row_idx == ed->search_match_row &&
+											 byte_pos >= ed->search_match_col &&
+											 byte_pos < ed->search_match_col + ed->search_match_len);
 
-						if (is_sel) {
-							attron(A_REVERSE);
-							mvaddnstr(screen_y, render_x, raw + byte_pos, (int)ch_len);
-							attroff(A_REVERSE);
-						} else if (ed->search_active && row_idx == ed->search_match_row &&
-							byte_pos >= ed->search_match_col &&
-							byte_pos < ed->search_match_col + ed->search_match_len) {
-							/* Active search match highlight */
-							attron(COLOR_PAIR(CP_SEARCH_CUR) | A_BOLD);
-							mvaddnstr(screen_y, render_x, raw + byte_pos, (int)ch_len);
+						if (is_sel) attron(A_REVERSE);
+						else if (is_search_hl) attron(COLOR_PAIR(CP_SEARCH_CUR) | A_BOLD);
+
+						if (cur_vcol < (int)ed->scroll_col) {
+							/* Multi-column char or tab straddling left scroll edge: pad remaining cols */
+							int vis_w = (cur_vcol + ch_w) - (int)ed->scroll_col;
+							for (int k = 0; k < vis_w && render_x < start_col + width; ++k) {
+								mvaddch(screen_y, render_x++, ' ');
+							}
+						} else {
+							ui_draw_glyph_or_tab(screen_y, render_x, start_col + width,
+												 raw + byte_pos, ch_len, ch_w);
+							int adv = ch_w;
+							if (render_x + adv > start_col + width) adv = (start_col + width) - render_x;
+							render_x += adv;
+						}
+
+						if (is_sel) attroff(A_REVERSE);
+						else if (is_search_hl) {
 							attroff(COLOR_PAIR(CP_SEARCH_CUR) | A_BOLD);
 							attron(a);
-						} else {
-							mvaddnstr(screen_y, render_x, raw + byte_pos, (int)ch_len);
 						}
-						render_x += ch_w;
 					}
 
 					cur_vcol += ch_w;
@@ -419,6 +514,12 @@ static void draw_editor_pane(Editor *ed, int start_col, int width, int start_row
 			}
 		}
 	}
+}
+
+/** @brief Apply an ncurses attr_t (attributes + color pair) without 32-bit int truncation. */
+static void ui_apply_attr(attr_t a)
+{
+	attr_set(a & ~A_COLOR, (short)PAIR_NUMBER(a), NULL);
 }
 
 /**
@@ -477,32 +578,37 @@ static void draw_preview_pane(Editor *ed, int start_col, int width, int start_ro
 				RenderChunk *rc = &rl->chunks[c];
 				if (render_x >= start_col + width) break;
 
-				attrset((int)rc->attr);
+				ui_apply_attr(rc->attr);
 				size_t byte_pos = 0;
 				while (byte_pos < rc->text_len && render_x < start_col + width) {
 					size_t ch_len = utf8_char_len((unsigned char)rc->text[byte_pos]);
 					if (byte_pos + ch_len > rc->text_len) ch_len = rc->text_len - byte_pos;
-					int ch_w = utf8_visual_width_range(rc->text, byte_pos, byte_pos + ch_len);
+					int current_rel_col = render_x - (start_col + pad);
+					int ch_w = utf8_visual_width_range_tabs(rc->text, byte_pos, byte_pos + ch_len,
+															current_rel_col > 0 ? current_rel_col : 0, ed->tab_size);
 
-					if (render_x + ch_w <= start_col + width) {
-						int current_rel_col = render_x - (start_col + pad);
+					if (render_x + ch_w <= start_col + width || (rc->text[byte_pos] == '\t' && render_x < start_col + width)) {
 						bool is_cursor_cell = (is_cursor_line && cur_vcol >= 0 &&
 											   current_rel_col <= cur_vcol &&
 											   current_rel_col + ch_w > cur_vcol);
 						if (is_cursor_cell) {
 							attron(A_REVERSE | A_BOLD);
-							mvaddnstr(screen_y, render_x, rc->text + byte_pos, (int)ch_len);
+							ui_draw_glyph_or_tab(screen_y, render_x, start_col + width,
+												 rc->text + byte_pos, ch_len, ch_w);
 							attroff(A_REVERSE | A_BOLD);
-							attrset((int)rc->attr);
+							ui_apply_attr(rc->attr);
 						} else {
-							mvaddnstr(screen_y, render_x, rc->text + byte_pos, (int)ch_len);
+							ui_draw_glyph_or_tab(screen_y, render_x, start_col + width,
+												 rc->text + byte_pos, ch_len, ch_w);
 						}
-						render_x += ch_w;
+						int adv = ch_w;
+						if (render_x + adv > start_col + width) adv = (start_col + width) - render_x;
+						render_x += adv;
 					}
 					byte_pos += ch_len;
 				}
 			}
-			attrset(COLOR_PAIR(CP_DEFAULT));
+			attr_set(A_NORMAL, CP_DEFAULT, NULL);
 		}
 
 		/* Clear rest of line in preview pane; if cursor is at or beyond end of line, show cursor badge */
@@ -546,7 +652,7 @@ static void draw_status_bar(Editor *ed, int screen_rows, int screen_cols, int y)
 	/* Right-aligned stats */
 	char right_buf[128];
 	const char *cur_line = buffer_line(&ed->buffer, ed->cursor_row);
-	int visual_col = utf8_byte_to_col(cur_line, ed->cursor_col) + 1;
+	int visual_col = utf8_byte_to_col_tabs(cur_line, ed->cursor_col, ed->tab_size) + 1;
 	char mode_buf[16];
 	if (ed->mark_active) {
 		snprintf(mode_buf, sizeof(mode_buf), "%s [SEL]", ed->insert_mode ? "INS" : "OVR");
@@ -866,19 +972,14 @@ void ui_draw(Editor *ed)
 			if (content_w < 1) content_w = 1;
 
 			if (ed->cursor_row >= ed->scroll_row) {
-				int screen_offset = 0;
+				int screen_offset = -ed->scroll_subline;
 				for (size_t r = ed->scroll_row; r < ed->cursor_row; ++r) {
-					const char *l = buffer_line(&ed->buffer, r);
-					size_t llen = buffer_line_len(&ed->buffer, r);
-					int vw = utf8_visual_width(l, llen);
-					int r_vrows = (vw <= 0) ? 1 : ((vw + content_w - 1) / content_w);
-					screen_offset += r_vrows;
+					screen_offset += editor_line_visual_rows(ed, r, content_w);
 					if (screen_offset >= text_height) break;
 				}
-				const char *cur_line = buffer_line(&ed->buffer, ed->cursor_row);
-				int cursor_vcol = utf8_byte_to_col(cur_line, ed->cursor_col);
-				int subline = cursor_vcol / content_w;
-				int sub_col = cursor_vcol % content_w;
+				int subline = 0, sub_col = 0;
+				editor_soft_wrap_locate(ed, ed->cursor_row, ed->cursor_col, content_w, &subline, &sub_col);
+				if (sub_col >= content_w && content_w > 0) sub_col = content_w - 1;
 
 				int cur_y = text_start_y + screen_offset + subline;
 				int cur_x = gutter_w + sub_col;
@@ -900,7 +1001,7 @@ void ui_draw(Editor *ed)
 				ed->cursor_row < ed->scroll_row + (size_t)text_height) {
 
 				const char *cur_line = buffer_line(&ed->buffer, ed->cursor_row);
-				int cursor_vcol = utf8_byte_to_col(cur_line, ed->cursor_col);
+				int cursor_vcol = utf8_byte_to_col_tabs(cur_line, ed->cursor_col, ed->tab_size);
 				int cur_x = gutter_w + (cursor_vcol - (int)ed->scroll_col);
 				int cur_y = text_start_y + (int)(ed->cursor_row - ed->scroll_row);
 
@@ -963,14 +1064,16 @@ size_t read_utf8_input(WINDOW *win, int first_ch, char *out_seq, size_t cap)
 	return 0;
 }
 
-/** @brief Shared interactive bottom-row prompt with full UTF-8 input support. */
+/** @brief Shared interactive bottom-row prompt with full UTF-8 input and cursor navigation. */
 static bool ui_prompt_internal(Editor *ed, const char *prompt, char *out_buf,
 							   size_t buf_size, bool allow_empty)
 {
 	if (!ed || !prompt || !out_buf || buf_size == 0) return false;
 
-	out_buf[0] = '\0';
+	char *stage = (char *)calloc(buf_size, 1);
+	if (!stage) return false;
 	size_t len = 0;
+	size_t cursor = 0;
 	bool is_search_prompt = (strncmp(prompt, "Search", 6) == 0);
 
 	curs_set(1);
@@ -1004,16 +1107,28 @@ static bool ui_prompt_internal(Editor *ed, const char *prompt, char *out_buf,
 		int input_x = prompt_len + 3;
 		int max_vis = cols - input_x - 1;
 		if (max_vis > 0) {
-			const char *disp = out_buf;
-			while (utf8_visual_width(disp, strlen(disp)) > max_vis && *disp) {
-				size_t step = utf8_char_len((unsigned char)*disp);
-				size_t rem = strlen(disp);
-				disp += (step <= rem) ? step : rem;
+			size_t disp_start = 0;
+			while (disp_start < cursor &&
+				   utf8_visual_width(stage + disp_start, cursor - disp_start) > max_vis) {
+				disp_start = utf8_next_char(stage, disp_start, len);
+			}
+			size_t disp_end = disp_start;
+			int vis_w = 0;
+			while (disp_end < len) {
+				size_t next = utf8_next_char(stage, disp_end, len);
+				int cw = utf8_visual_width_range(stage, disp_end, next);
+				if (vis_w + cw > max_vis) break;
+				vis_w += cw;
+				disp_end = next;
 			}
 			attron(COLOR_PAIR(CP_DEFAULT));
-			mvaddstr(y, input_x, disp);
+			if (disp_end > disp_start) {
+				mvaddnstr(y, input_x, stage + disp_start, (int)(disp_end - disp_start));
+			}
 			attroff(COLOR_PAIR(CP_DEFAULT));
-			wmove(stdscr, y, input_x + utf8_visual_width(disp, strlen(disp)));
+			int cur_vis = utf8_visual_width(stage + disp_start, cursor - disp_start);
+			if (cur_vis > max_vis) cur_vis = max_vis;
+			wmove(stdscr, y, input_x + cur_vis);
 		}
 
 		refresh();
@@ -1039,27 +1154,52 @@ static bool ui_prompt_internal(Editor *ed, const char *prompt, char *out_buf,
 				ed->search_regex = !ed->search_regex;
 				continue;
 			}
-			out_buf[0] = '\0';
+			free(stage);
 			return false;
 		}
 		if (ch == CTRL_KEY('c')) { /* Nano ^C Cancel */
-			out_buf[0] = '\0';
+			free(stage);
 			return false;
 		} else if (ch == '\n' || ch == '\r') {
-			return allow_empty ? true : (len > 0);
+			bool ok = allow_empty ? true : (len > 0);
+			if (ok) {
+				memcpy(out_buf, stage, len + 1);
+			}
+			free(stage);
+			return ok;
+		} else if (ch == KEY_LEFT) {
+			if (cursor > 0) cursor = utf8_prev_char(stage, cursor);
+		} else if (ch == KEY_RIGHT) {
+			if (cursor < len) cursor = utf8_next_char(stage, cursor, len);
+		} else if (ch == KEY_HOME || ch == CTRL_KEY('a')) {
+			cursor = 0;
+		} else if (ch == KEY_END || ch == CTRL_KEY('e')) {
+			cursor = len;
+		} else if (ch == CTRL_KEY('u')) {
+			stage[0] = '\0';
+			len = 0;
+			cursor = 0;
 		} else if (ch == KEY_BACKSPACE || ch == 127 || ch == 8) {
-			if (len > 0) {
-				size_t prev = utf8_prev_char(out_buf, len);
-				out_buf[prev] = '\0';
-				len = prev;
+			if (cursor > 0) {
+				size_t prev = utf8_prev_char(stage, cursor);
+				memmove(stage + prev, stage + cursor, len - cursor + 1);
+				len -= (cursor - prev);
+				cursor = prev;
+			}
+		} else if (ch == KEY_DC) {
+			if (cursor < len) {
+				size_t next = utf8_next_char(stage, cursor, len);
+				memmove(stage + cursor, stage + next, len - next + 1);
+				len -= (next - cursor);
 			}
 		} else {
 			char seq[8];
 			size_t slen = read_utf8_input(NULL, ch, seq, sizeof(seq));
 			if (slen > 0 && len + slen < buf_size) {
-				memcpy(out_buf + len, seq, slen);
+				memmove(stage + cursor + slen, stage + cursor, len - cursor + 1);
+				memcpy(stage + cursor, seq, slen);
 				len += slen;
-				out_buf[len] = '\0';
+				cursor += slen;
 			}
 		}
 	}
@@ -1131,9 +1271,11 @@ void ui_search_and_replace(Editor *ed, char *search_buf, size_t search_cap)
 			scan_col = mcol + rlen;
 		} else if (ch == 'n' || ch == 'N') {
 			scan_row = ed->search_match_row;
-			scan_col = ed->search_match_col + 1;
+			const char *mline = buffer_line(&ed->buffer, scan_row);
+			size_t mline_len = buffer_line_len(&ed->buffer, scan_row);
+			scan_col = utf8_next_char(mline, ed->search_match_col, mline_len);
 		} else if (ch == 'a' || ch == 'A') {
-			uint64_t group = buffer_next_group(&ed->buffer);
+			uint64_t group = editor_begin_undo_group(ed);
 			size_t mrow = ed->search_match_row;
 			size_t mcol = ed->search_match_col;
 			if (editor_replace_current_match(ed, replacement, group)) {

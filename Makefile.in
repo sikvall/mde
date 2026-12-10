@@ -63,10 +63,9 @@ MD2EPUB_TARGET  := $(BIN_DIR)/md2epub
 TEST_TARGET     := $(BIN_DIR)/test_runner
 
 MDE_OBJS        := $(filter-out $(OBJ_DIR)/md2epub_main.o,$(OBJS))
-MD2EPUB_OBJS    := $(OBJ_DIR)/md2epub_main.o $(OBJ_DIR)/export_epub.o $(OBJ_DIR)/export.o \
-                   $(OBJ_DIR)/export_html.o $(OBJ_DIR)/export_xml.o $(OBJ_DIR)/export_latex.o \
-                   $(OBJ_DIR)/export_man.o $(OBJ_DIR)/buffer.o $(OBJ_DIR)/markdown.o \
-                   $(OBJ_DIR)/utf8.o $(OBJ_DIR)/undo.o
+MD2EPUB_MODULES := md2epub_main export_epub export export_html export_xml \
+                   export_latex export_man buffer markdown utf8 undo
+MD2EPUB_OBJS    := $(patsubst %,$(OBJ_DIR)/%.o,$(MD2EPUB_MODULES))
 LIB_OBJS        := $(filter-out $(OBJ_DIR)/main.o $(OBJ_DIR)/md2epub_main.o,$(OBJS))
 
 DEPS            := $(OBJS:.o=.d) $(TEST_TARGET).d
@@ -127,12 +126,13 @@ mostlyclean:
 	rm -rf $(OBJ_DIR)
 
 clean:
-	rm -rf $(OBJ_DIR) $(BIN_DIR)
+	rm -rf $(OBJ_DIR) $(TARGET) $(MD2EPUB_TARGET) $(TEST_TARGET) $(TEST_TARGET).d
 
 distclean: clean
 	rm -f Makefile config.log config.status
 
 maintainer-clean: distclean
+	rm -rf $(BIN_DIR)
 
 reconfigure:
 	./config.status --recheck
@@ -148,6 +148,7 @@ dist:
 	      $(srcdir)/CHANGELOG.md $(srcdir)/LICENSE.md $(srcdir)/PROJECT.md \
 	      $(DIST_NAME)/
 	cp -Rp $(srcdir)/src $(srcdir)/tests $(srcdir)/man $(srcdir)/examples $(srcdir)/scripts $(srcdir)/packaging $(DIST_NAME)/
+	find $(DIST_NAME) \( -name '#*#' -o -name '*~' -o -name '*.o' -o -name '*.d' -o -name '__pycache__' \) -exec rm -rf {} +
 	tar -czf $(DIST_NAME).tar.gz $(DIST_NAME)
 	rm -rf $(DIST_NAME)
 

@@ -48,17 +48,39 @@ void set_str(char *dst, size_t cap, const char *src);
 bool is_skipped_export_marker(MdTokenType type);
 bool is_table_sep_row(const char *line, size_t len);
 size_t count_table_cols(const char *line, size_t len);
+size_t parse_table_col_aligns(const char *line, size_t len, TableAlign *out_aligns, size_t cap);
 bool is_ordered_bullet(const char *line, size_t len);
 size_t extract_link_or_image_span(const char *raw, const MdParsedLine *pl,
 								  size_t start_idx, size_t end_idx,
 								  const char **out_label, size_t *out_label_len,
 								  const char **out_url, size_t *out_url_len);
+size_t extract_link_or_image_span_ex(const char *raw, const MdParsedLine *pl,
+									 size_t start_idx, size_t end_idx,
+									 const char **out_label, size_t *out_label_len,
+									 const char **out_url, size_t *out_url_len,
+									 bool *out_is_ref);
 void extract_footnote_def_id(const char *raw, const MdSpan *def_span,
 							 const char **out_id, size_t *out_len);
 ssize_t find_linked_doc_index(const ExportDocList *list, size_t from_idx,
 							  const char *url, size_t url_len,
 							  char *out_frag, size_t frag_cap);
 void slugify_heading(const char *text, size_t len, char *out_slug, size_t cap);
+
+typedef struct {
+	char *label;
+	char *url;
+} ExportRefEntry;
+
+typedef struct {
+	ExportRefEntry *items;
+	size_t count;
+	size_t cap;
+} ExportRefTable;
+
+void export_ref_table_init(ExportRefTable *tab);
+void export_ref_table_free(ExportRefTable *tab);
+void export_ref_table_collect(ExportRefTable *tab, const Buffer *buf, size_t start_line);
+const char *export_ref_table_lookup(const ExportRefTable *tab, const char *label, size_t label_len);
 
 void export_doc_list_init(ExportDocList *list);
 void export_doc_list_free(ExportDocList *list);

@@ -102,7 +102,7 @@ static void extract_man_section(const char *out_path, char *out_sec, size_t cap)
 static void man_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 							size_t start_idx, size_t end_idx,
 							const ExportDocList *docs, size_t doc_idx,
-							bool *at_line_start)
+							bool *at_line_start, const ExportRefTable *refs)
 {
 	size_t s = start_idx;
 	while (s < end_idx) {
@@ -140,7 +140,14 @@ static void man_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 		if (sp.type == MD_IMAGE_MARKER) {
 			const char *alt, *url;
 			size_t alt_len, url_len;
-			s = extract_link_or_image_span(raw, pl, s, end_idx, &alt, &alt_len, &url, &url_len);
+			bool is_ref = false;
+			s = extract_link_or_image_span_ex(raw, pl, s, end_idx, &alt, &alt_len, &url, &url_len, &is_ref);
+			if (is_ref && refs) {
+				const char *key = (url_len > 0) ? url : alt;
+				size_t key_len = (url_len > 0) ? url_len : alt_len;
+				const char *resolved = export_ref_table_lookup(refs, key, key_len);
+				if (resolved) { url = resolved; url_len = strlen(resolved); }
+			}
 			bool inside = false;
 			man_escape_text(f, "[Image: ", 8, at_line_start);
 			if (alt_len > 0) {
@@ -160,7 +167,14 @@ static void man_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 		if (sp.type == MD_LINK_BRACKET && raw[sp.start] == '[') {
 			const char *ltext, *url;
 			size_t ltext_len, url_len;
-			s = extract_link_or_image_span(raw, pl, s, end_idx, &ltext, &ltext_len, &url, &url_len);
+			bool is_ref = false;
+			s = extract_link_or_image_span_ex(raw, pl, s, end_idx, &ltext, &ltext_len, &url, &url_len, &is_ref);
+			if (is_ref && refs) {
+				const char *key = (url_len > 0) ? url : ltext;
+				size_t key_len = (url_len > 0) ? url_len : ltext_len;
+				const char *resolved = export_ref_table_lookup(refs, key, key_len);
+				if (resolved) { url = resolved; url_len = strlen(resolved); }
+			}
 
 			char frag[128] = {0};
 			ssize_t target_idx = find_linked_doc_index(docs, doc_idx, url, url_len, frag, sizeof(frag));
@@ -273,6 +287,9 @@ static void export_builtin_man_body(FILE *f, const ExportDocList *docs, size_t d
 	size_t body_start = 0;
 	bool has_fm = epub_parse_front_matter(buf, &doc_meta, &body_start);
 
+	ExportRefTable refs;
+	export_ref_table_collect(&refs, buf, has_fm ? body_start : 0);
+
 	ManBlockState blk = MAN_BLK_NONE;
 	size_t ol_num = 0;
 	bool in_code = false;
@@ -309,8 +326,8 @@ static void export_builtin_man_body(FILE *f, const ExportDocList *docs, size_t d
 			continue;
 		}
 
-		if (len == 0) {
-			man_close_block(f, &blk, &ol_num);
+		if (len == 0 || pl.is_link_ref_def) {
+			if (len == 0) man_close_block(f, &blk, &ol_num);
 			md_parsed_line_free(&pl);
 			continue;
 		}
@@ -328,7 +345,7 @@ static void export_builtin_man_body(FILE *f, const ExportDocList *docs, size_t d
 			} else {
 				bool inside = false;
 				fputs(".PP\n\\fB", f);
-				man_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &inside);
+				man_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &inside, &refs);
 				fputs("\\fR\n", f);
 			}
 		} else if (pl.is_hrule) {
@@ -346,7 +363,7 @@ static void export_builtin_man_body(FILE *f, const ExportDocList *docs, size_t d
 			man_escape_text(f, raw_fn, id_len, &inside);
 			fputs("]\\fR\n", f);
 			bool line_start = true;
-			man_write_spans(f, raw, &pl, 1, pl.span_count, docs, doc_idx, &line_start);
+			man_write_spans(f, raw, &pl, 1, pl.span_count, docs, doc_idx, &line_start, &refs);
 			fputc('\n', f);
 		} else if (pl.is_blockquote) {
 			if (blk != MAN_BLK_QUOTE) {
@@ -355,7 +372,7 @@ static void export_builtin_man_body(FILE *f, const ExportDocList *docs, size_t d
 				blk = MAN_BLK_QUOTE;
 			}
 			bool line_start = true;
-			man_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &line_start);
+			man_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &line_start, &refs);
 			fputc('\n', f);
 		} else if (pl.is_list_item) {
 			ManBlockState want = (!pl.is_task && is_ordered_bullet(raw, len))
@@ -364,17 +381,26 @@ static void export_builtin_man_body(FILE *f, const ExportDocList *docs, size_t d
 				man_close_block(f, &blk, &ol_num);
 				blk = want;
 			}
+			size_t start_span = 0;
 			if (want == MAN_BLK_OL) {
 				ol_num++;
 				fprintf(f, ".IP \"%zu.\" 4\n", ol_num);
 			} else {
 				fputs(".IP \\(bu 2\n", f);
 				if (pl.is_task) {
-					fputs(pl.task_checked ? "[x]" : "[ ]", f);
+					fputs(pl.task_checked ? "[x] " : "[ ] ", f);
+					while (start_span < pl.span_count && is_skipped_export_marker(pl.spans[start_span].type)) {
+						start_span++;
+					}
+					if (start_span < pl.span_count &&
+						pl.spans[start_span].end == pl.spans[start_span].start + 1 &&
+						(raw[pl.spans[start_span].start] == ' ' || raw[pl.spans[start_span].start] == '\t')) {
+						start_span++;
+					}
 				}
 			}
 			bool line_start = !pl.is_task;
-			man_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &line_start);
+			man_write_spans(f, raw, &pl, start_span, pl.span_count, docs, doc_idx, &line_start, &refs);
 			fputc('\n', f);
 		} else if (pl.is_table_row) {
 			if (is_table_sep_row(raw, len)) {
@@ -408,7 +434,7 @@ static void export_builtin_man_body(FILE *f, const ExportDocList *docs, size_t d
 				first_cell = false;
 				fputs("T{\n", f);
 				bool cell_start = true;
-				man_write_spans(f, raw, &pl, s, cell_end, docs, doc_idx, &cell_start);
+				man_write_spans(f, raw, &pl, s, cell_end, docs, doc_idx, &cell_start, &refs);
 				fputs("\nT}", f);
 				s = cell_end;
 			}
@@ -423,7 +449,7 @@ static void export_builtin_man_body(FILE *f, const ExportDocList *docs, size_t d
 			} else {
 				fputc(' ', f);
 			}
-			man_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &line_start);
+			man_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &line_start, &refs);
 		}
 
 		md_parsed_line_free(&pl);
@@ -431,6 +457,7 @@ static void export_builtin_man_body(FILE *f, const ExportDocList *docs, size_t d
 
 	if (code_open) fputs(".fi\n.RE\n", f);
 	man_close_block(f, &blk, &ol_num);
+	export_ref_table_free(&refs);
 }
 
 /** @brief Export all collected document nodes as a standalone UNIX/Linux man(7) manual page. */

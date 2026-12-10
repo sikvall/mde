@@ -53,12 +53,15 @@ bool undo_stack_push(UndoStack *stack, ActionType type, size_t row, size_t col,
 
 	/* Expand array capacity exponentially if required */
 	if (stack->count >= stack->cap) {
+		if (stack->cap > (SIZE_MAX / 2) / sizeof(UndoAction)) return false;
 		size_t new_cap = stack->cap == 0 ? 32 : stack->cap * 2;
 		UndoAction *new_actions = (UndoAction *)realloc(stack->actions, new_cap * sizeof(UndoAction));
 		if (!new_actions) return false;
 		stack->actions = new_actions;
 		stack->cap = new_cap;
 	}
+
+	if (text_len == SIZE_MAX) return false;
 
 	UndoAction *act = &stack->actions[stack->count];
 	act->type = type;

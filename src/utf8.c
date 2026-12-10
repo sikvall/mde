@@ -23,14 +23,22 @@ size_t utf8_char_len(unsigned char c)
 	return 1; /* Fallback for invalid or continuation byte */
 }
 
+static int clamp_tab_size(int tab_size)
+{
+	return (tab_size >= 1 && tab_size <= 8) ? tab_size : 4;
+}
+
 /**
- * @brief Compute the terminal display width of a byte slice [byte_start, byte_end).
+ * @brief Compute display width of [byte_start, byte_end) starting at visual column start_col with tab_size.
  */
-int utf8_visual_width_range(const char *str, size_t byte_start, size_t byte_end)
+int utf8_visual_width_range_tabs(const char *str, size_t byte_start, size_t byte_end,
+								 int start_col, int tab_size)
 {
 	if (!str || byte_start >= byte_end) return 0;
 
-	int total_width = 0;
+	int eff_tab = clamp_tab_size(tab_size);
+	int col = start_col >= 0 ? start_col : 0;
+	int base_col = col;
 	size_t i = byte_start;
 	mbstate_t state;
 	memset(&state, 0, sizeof(state));
@@ -40,7 +48,7 @@ int utf8_visual_width_range(const char *str, size_t byte_start, size_t byte_end)
 		size_t len = mbrtowc(&wc, str + i, byte_end - i, &state);
 		if (len == (size_t)-1 || len == (size_t)-2) {
 			/* Unparseable byte: treat as 1 column cell */
-			total_width += 1;
+			col += 1;
 			i += 1;
 			memset(&state, 0, sizeof(state));
 		} else if (len == 0) {
@@ -48,16 +56,33 @@ int utf8_visual_width_range(const char *str, size_t byte_start, size_t byte_end)
 			i += 1;
 		} else {
 			if (wc == L'\t') {
-				/* Tab expansion to next 4-space tabstop */
-				total_width += 4 - (total_width % 4);
+				col += eff_tab - (col % eff_tab);
 			} else {
 				int w = wcwidth(wc);
-				total_width += (w >= 0 ? w : 1);
+				col += (w >= 0 ? w : 1);
 			}
 			i += len;
 		}
 	}
-	return total_width;
+	return col - base_col;
+}
+
+/**
+ * @brief Compute the terminal display width of a byte slice [byte_start, byte_end).
+ */
+int utf8_visual_width_range(const char *str, size_t byte_start, size_t byte_end)
+{
+	if (!str || byte_start >= byte_end) return 0;
+	int start_col = (byte_start > 0) ? utf8_visual_width_range_tabs(str, 0, byte_start, 0, 4) : 0;
+	return utf8_visual_width_range_tabs(str, byte_start, byte_end, start_col, 4);
+}
+
+/**
+ * @brief Compute display width using configurable tab_size (aligned to col 0).
+ */
+int utf8_visual_width_tabs(const char *str, size_t byte_len, int tab_size)
+{
+	return utf8_visual_width_range_tabs(str, 0, byte_len, 0, tab_size);
 }
 
 /**
@@ -65,7 +90,15 @@ int utf8_visual_width_range(const char *str, size_t byte_start, size_t byte_end)
  */
 int utf8_visual_width(const char *str, size_t byte_len)
 {
-	return utf8_visual_width_range(str, 0, byte_len);
+	return utf8_visual_width_range_tabs(str, 0, byte_len, 0, 4);
+}
+
+/**
+ * @brief Convert a byte offset within str to its 0-indexed visual screen column with tab_size.
+ */
+int utf8_byte_to_col_tabs(const char *str, size_t byte_offset, int tab_size)
+{
+	return utf8_visual_width_range_tabs(str, 0, byte_offset, 0, tab_size);
 }
 
 /**
@@ -73,16 +106,17 @@ int utf8_visual_width(const char *str, size_t byte_len)
  */
 int utf8_byte_to_col(const char *str, size_t byte_offset)
 {
-	return utf8_visual_width_range(str, 0, byte_offset);
+	return utf8_byte_to_col_tabs(str, byte_offset, 4);
 }
 
 /**
- * @brief Convert a 0-indexed visual screen column to the closest UTF-8 byte offset.
+ * @brief Convert a 0-indexed visual screen column to the closest UTF-8 byte offset with tab_size.
  */
-size_t utf8_col_to_byte(const char *str, int target_col)
+size_t utf8_col_to_byte_tabs(const char *str, int target_col, int tab_size)
 {
 	if (!str || target_col <= 0) return 0;
 
+	int eff_tab = clamp_tab_size(tab_size);
 	size_t str_len = strlen(str);
 	int current_col = 0;
 	size_t i = 0;
@@ -103,14 +137,14 @@ size_t utf8_col_to_byte(const char *str, int target_col)
 		} else {
 			int char_w = 1;
 			if (wc == L'\t') {
-				char_w = 4 - (current_col % 4);
+				char_w = eff_tab - (current_col % eff_tab);
 			} else {
 				int w = wcwidth(wc);
 				char_w = (w >= 0 ? w : 1);
 			}
 
 			if (current_col + char_w > target_col) {
-				/* Target column is inside a wide character; snap to character boundary */
+				/* Target column is inside a wide/tab character; snap to character boundary */
 				return i;
 			}
 			current_col += char_w;
@@ -119,6 +153,14 @@ size_t utf8_col_to_byte(const char *str, int target_col)
 		}
 	}
 	return str_len;
+}
+
+/**
+ * @brief Convert a 0-indexed visual screen column to the closest UTF-8 byte offset.
+ */
+size_t utf8_col_to_byte(const char *str, int target_col)
+{
+	return utf8_col_to_byte_tabs(str, target_col, 4);
 }
 
 /**

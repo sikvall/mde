@@ -27,14 +27,17 @@ void compute_document_stats(const Editor *ed, DocumentStats *stats)
 	for (size_t r = 0; r < stats->total_lines; ++r) {
 		const char *l = buffer_line(buf, r);
 		size_t len = buffer_line_len(buf, r);
-		stats->total_chars += len;
-		if (r + 1 < stats->total_lines) {
-			stats->total_chars++; /* newline between lines */
-		}
-		for (size_t i = 0; i < len; ++i) {
-			if (!isspace((unsigned char)l[i])) {
+		size_t pos = 0;
+		while (pos < len) {
+			size_t next = utf8_next_char(l, pos, len);
+			stats->total_chars++;
+			if (next - pos > 1 || !isspace((unsigned char)l[pos])) {
 				stats->total_chars_no_spaces++;
 			}
+			pos = next;
+		}
+		if (r + 1 < stats->total_lines) {
+			stats->total_chars++; /* newline between lines */
 		}
 	}
 
@@ -59,10 +62,12 @@ void compute_document_stats(const Editor *ed, DocumentStats *stats)
 			if (to > len) to = len;
 
 			if (to > from) {
-				stats->sel_chars += (to - from);
-				for (size_t i = from; i < to; ++i) {
-					unsigned char c = (unsigned char)l[i];
-					if (!isspace(c)) {
+				size_t pos = from;
+				while (pos < to) {
+					size_t next = utf8_next_char(l, pos, to);
+					stats->sel_chars++;
+					bool is_ws = (next - pos == 1) && isspace((unsigned char)l[pos]);
+					if (!is_ws) {
 						stats->sel_chars_no_spaces++;
 						if (!in_word) {
 							stats->sel_words++;
@@ -71,6 +76,7 @@ void compute_document_stats(const Editor *ed, DocumentStats *stats)
 					} else {
 						in_word = false;
 					}
+					pos = next;
 				}
 			}
 			if (r < e_row) {
@@ -91,31 +97,6 @@ bool ui_show_document_stats(Editor *ed)
 	DocumentStats stats;
 	compute_document_stats(ed, &stats);
 
-	int rows = ed->screen_rows;
-	int cols = ed->screen_cols;
-
-	int box_w = 60;
-	if (box_w > cols - 4) box_w = cols - 4;
-	if (box_w < 44) box_w = 44;
-	if (box_w > cols) box_w = cols;
-	if (box_w < 12) box_w = cols > 0 ? cols : 12;
-
-	int box_h = stats.has_selection ? 18 : 13;
-	if (box_h > rows - 2) box_h = rows - 2;
-	if (box_h < 6) box_h = rows > 0 ? rows : 6;
-
-	int start_y = (rows - box_h) / 2;
-	int start_x = (cols - box_w) / 2;
-	if (start_y < 0) start_y = 0;
-	if (start_x < 0) start_x = 0;
-
-	WINDOW *win = newwin(box_h, box_w, start_y, start_x);
-	if (!win) return false;
-
-	keypad(win, TRUE);
-	wbkgd(win, COLOR_PAIR(CP_HELP_BOX));
-	curs_set(0);
-
 	const char *doc_name = (ed->buffer.file_path && ed->buffer.file_path[0])
 							   ? ed->buffer.file_path : "untitled.md";
 	const char *slash = strrchr(doc_name, '/');
@@ -123,59 +104,95 @@ bool ui_show_document_stats(Editor *ed)
 
 	char title_buf[64];
 	snprintf(title_buf, sizeof(title_buf), " Document Statistics ");
-	int tlen = (int)strlen(title_buf);
-	int tx = (box_w - tlen) / 2;
 
-	werase(win);
-	box(win, 0, 0);
-
-	wattron(win, COLOR_PAIR(CP_HEADER1) | A_BOLD);
-	mvwaddstr(win, 1, tx > 1 ? tx : 1, title_buf);
-	wattroff(win, COLOR_PAIR(CP_HEADER1) | A_BOLD);
-
-	draw_box_hrule(win, 2, box_w);
-
-	int y = 3;
-	if (y < box_h - 3 && box_w > 10) {
-		wattron(win, COLOR_PAIR(CP_BOLD) | A_BOLD);
-		mvwprintw(win, y++, 3, "File: %.*s", box_w - 10, doc_name);
-		wattroff(win, COLOR_PAIR(CP_BOLD) | A_BOLD);
-	}
-
-	if (y < box_h - 3) mvwprintw(win, y++, 3, "%-26s %10zu", "Total Lines:", stats.total_lines);
-	if (y < box_h - 3) mvwprintw(win, y++, 3, "%-26s %10zu", "Total Words:", stats.total_words);
-	if (y < box_h - 3) mvwprintw(win, y++, 3, "%-26s %10zu", "Total Characters:", stats.total_chars);
-	if (y < box_h - 3) mvwprintw(win, y++, 3, "%-26s %10zu", "Chars (no whitespace):", stats.total_chars_no_spaces);
-
-	if (y < box_h - 3) {
-		if (stats.read_time_min > 0) {
-			mvwprintw(win, y++, 3, "%-26s %d min %d sec", "Reading Time (200 wpm):", stats.read_time_min, stats.read_time_sec);
-		} else {
-			mvwprintw(win, y++, 3, "%-26s %d sec", "Reading Time (200 wpm):", stats.read_time_sec);
-		}
-	}
-
-	if (stats.has_selection && y + 4 < box_h - 2) {
-		draw_box_hrule(win, y++, box_w);
-		wattron(win, COLOR_PAIR(CP_HEADER2) | A_BOLD);
-		mvwaddstr(win, y++, 3, "Active Selection:");
-		wattroff(win, COLOR_PAIR(CP_HEADER2) | A_BOLD);
-		mvwprintw(win, y++, 5, "%-24s %10zu", "Selected Lines:", stats.sel_lines);
-		mvwprintw(win, y++, 5, "%-24s %10zu", "Selected Words:", stats.sel_words);
-		mvwprintw(win, y++, 5, "%-24s %10zu", "Selected Characters:", stats.sel_chars);
-	}
-
-	draw_box_hrule(win, box_h - 3, box_w);
-	const char *foot = "[Esc / Enter / q / Alt+D] Close";
-	int fx = (box_w - (int)strlen(foot)) / 2;
-	wattron(win, COLOR_PAIR(CP_MARKER));
-	if (box_w > 2) mvwaddnstr(win, box_h - 2, fx > 1 ? fx : 1, foot, box_w - 2);
-	wattroff(win, COLOR_PAIR(CP_MARKER));
-
-	wrefresh(win);
-
+	WINDOW *win = NULL;
 	while (1) {
+		int rows = 0, cols = 0;
+		getmaxyx(stdscr, rows, cols);
+		if (rows <= 0) rows = ed->screen_rows;
+		if (cols <= 0) cols = ed->screen_cols;
+
+		int box_w = 60;
+		if (box_w > cols - 4) box_w = cols - 4;
+		if (box_w < 44) box_w = 44;
+		if (box_w > cols) box_w = cols;
+		if (box_w < 12) box_w = cols > 0 ? cols : 12;
+
+		int box_h = stats.has_selection ? 18 : 13;
+		if (box_h > rows - 2) box_h = rows - 2;
+		if (box_h < 6) box_h = rows > 0 ? rows : 6;
+
+		int start_y = (rows - box_h) / 2;
+		int start_x = (cols - box_w) / 2;
+		if (start_y < 0) start_y = 0;
+		if (start_x < 0) start_x = 0;
+
+		if (win) delwin(win);
+		win = newwin(box_h, box_w, start_y, start_x);
+		if (!win) return false;
+
+		keypad(win, TRUE);
+		wbkgd(win, COLOR_PAIR(CP_HELP_BOX));
+		curs_set(0);
+
+		int tlen = (int)strlen(title_buf);
+		int tx = (box_w - tlen) / 2;
+
+		werase(win);
+		box(win, 0, 0);
+
+		wattron(win, COLOR_PAIR(CP_HEADER1) | A_BOLD);
+		mvwaddstr(win, 1, tx > 1 ? tx : 1, title_buf);
+		wattroff(win, COLOR_PAIR(CP_HEADER1) | A_BOLD);
+
+		draw_box_hrule(win, 2, box_w);
+
+		int y = 3;
+		if (y < box_h - 3 && box_w > 10) {
+			wattron(win, COLOR_PAIR(CP_BOLD) | A_BOLD);
+			mvwprintw(win, y++, 3, "File: %.*s", box_w - 10, doc_name);
+			wattroff(win, COLOR_PAIR(CP_BOLD) | A_BOLD);
+		}
+
+		if (y < box_h - 3) mvwprintw(win, y++, 3, "%-26s %10zu", "Total Lines:", stats.total_lines);
+		if (y < box_h - 3) mvwprintw(win, y++, 3, "%-26s %10zu", "Total Words:", stats.total_words);
+		if (y < box_h - 3) mvwprintw(win, y++, 3, "%-26s %10zu", "Total Characters:", stats.total_chars);
+		if (y < box_h - 3) mvwprintw(win, y++, 3, "%-26s %10zu", "Chars (no whitespace):", stats.total_chars_no_spaces);
+
+		if (y < box_h - 3) {
+			if (stats.read_time_min > 0) {
+				mvwprintw(win, y++, 3, "%-26s %d min %d sec", "Reading Time (200 wpm):", stats.read_time_min, stats.read_time_sec);
+			} else {
+				mvwprintw(win, y++, 3, "%-26s %d sec", "Reading Time (200 wpm):", stats.read_time_sec);
+			}
+		}
+
+		if (stats.has_selection && y + 5 <= box_h - 3) {
+			draw_box_hrule(win, y++, box_w);
+			wattron(win, COLOR_PAIR(CP_HEADER2) | A_BOLD);
+			mvwaddstr(win, y++, 3, "Active Selection:");
+			wattroff(win, COLOR_PAIR(CP_HEADER2) | A_BOLD);
+			mvwprintw(win, y++, 5, "%-24s %10zu", "Selected Lines:", stats.sel_lines);
+			mvwprintw(win, y++, 5, "%-24s %10zu", "Selected Words:", stats.sel_words);
+			mvwprintw(win, y++, 5, "%-24s %10zu", "Selected Characters:", stats.sel_chars);
+		}
+
+		draw_box_hrule(win, box_h - 3, box_w);
+		const char *foot = "[Esc / Enter / q / Alt+D] Close";
+		int fx = (box_w - (int)strlen(foot)) / 2;
+		wattron(win, COLOR_PAIR(CP_MARKER));
+		if (box_w > 2) mvwaddnstr(win, box_h - 2, fx > 1 ? fx : 1, foot, box_w - 2);
+		wattroff(win, COLOR_PAIR(CP_MARKER));
+
+		wrefresh(win);
+
 		int ch = wgetch(win);
+		if (ch == KEY_RESIZE) {
+			ed->rendered_dirty = true;
+			erase();
+			ui_draw(ed);
+			continue;
+		}
 		if (ch == 27 || ch == '\n' || ch == '\r' ||
 			ch == 'q' || ch == 'Q' || ch == 'd' || ch == 'D' ||
 			ch == KEY_F(1) || ch == KEY_F(10)) {
@@ -183,7 +200,7 @@ bool ui_show_document_stats(Editor *ed)
 		}
 	}
 
-	delwin(win);
+	if (win) delwin(win);
 	curs_set(1);
 	touchwin(stdscr);
 	ui_draw(ed);

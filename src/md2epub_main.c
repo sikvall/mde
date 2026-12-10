@@ -12,6 +12,7 @@
 #include <string.h>
 #include <stdbool.h>
 #include <getopt.h>
+#include <locale.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <limits.h>
@@ -69,6 +70,7 @@ static void progress_reporter(int current_step, int total_steps, const char *ste
 
 int main(int argc, char **argv)
 {
+	setlocale(LC_ALL, "");
 	EpubOptions opts;
 	epub_options_init(&opts);
 

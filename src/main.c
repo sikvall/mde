@@ -22,19 +22,18 @@
 
 /** Global editor state instance managed by the main event loop. */
 static Editor g_editor;
+static volatile sig_atomic_t g_signal_exit = 0;
 
 /* =========================================================================
  * Signals & CLI Information
  * ========================================================================= */
 
 /**
- * @brief Signal handler for clean terminal restoration on SIGINT / SIGTERM.
+ * @brief Async-signal-safe handler recording termination signal for event loop exit.
  */
 static void handle_sigint(int sig)
 {
-	(void)sig;
-	ui_shutdown();
-	exit(0);
+	g_signal_exit = sig;
 }
 
 /**
@@ -140,6 +139,9 @@ static bool confirm_buffer_destroy(const char *action_desc)
 	}
 	if (action == -1) {
 		editor_set_status(&g_editor, "Cancelled");
+	} else if (action == 0 && g_editor.buffer.file_path) {
+		/* User explicitly discarded unsaved changes: clean up orphaned #file# autosave */
+		backup_remove_autosave(g_editor.buffer.file_path);
 	}
 	return (action == 0);
 }
@@ -261,12 +263,13 @@ static void set_cursor_from_click(int click_x, int click_y, bool is_click_or_rel
 			if (rend_idx < g_editor.rendered_doc.count) {
 				size_t target_row = g_editor.rendered_doc.lines[rend_idx].source_row;
 				if (target_row < buffer_line_count(&g_editor.buffer)) {
+					editor_break_undo_group(&g_editor);
 					g_editor.cursor_row = target_row;
 					const char *l = buffer_line(&g_editor.buffer, target_row);
 					int offset_x = (g_editor.view_mode == VIEW_SPLIT) ? (split_col + 1) : 0;
 					int target_vcol = click_x >= offset_x + 2 ? (click_x - offset_x - 2) : 0;
-					g_editor.cursor_col = utf8_col_to_byte(l, target_vcol);
-					g_editor.target_visual_col = utf8_byte_to_col(l, g_editor.cursor_col);
+					g_editor.cursor_col = utf8_col_to_byte_tabs(l, target_vcol, g_editor.tab_size);
+					editor_sync_target_col(&g_editor);
 
 					if (is_click_or_release && !editor_has_selection(&g_editor)) {
 						char link_target[PATH_MAX];
@@ -297,36 +300,38 @@ static void set_cursor_from_click(int click_x, int click_y, bool is_click_or_rel
 				bool found = false;
 
 				for (size_t r = g_editor.scroll_row; r < total_lines; ++r) {
-					const char *l = buffer_line(&g_editor.buffer, r);
-					size_t llen = buffer_line_len(&g_editor.buffer, r);
-					int vw = utf8_visual_width(l, llen);
-					int r_vrows = (vw <= 0) ? 1 : ((vw + content_w - 1) / content_w);
+					int r_vrows = editor_line_visual_rows(&g_editor, r, content_w);
+					int skip = (r == g_editor.scroll_row && g_editor.scroll_subline > 0)
+						? g_editor.scroll_subline : 0;
+					if (skip >= r_vrows) skip = r_vrows - 1;
+					int vis_rows = r_vrows - skip;
 
-					if (target_y >= cur_y && target_y < cur_y + r_vrows) {
+					if (target_y >= cur_y && target_y < cur_y + vis_rows) {
 						found_row = r;
-						found_subline = target_y - cur_y;
+						found_subline = skip + (target_y - cur_y);
 						found = true;
 						break;
 					}
-					cur_y += r_vrows;
+					cur_y += vis_rows;
 				}
 
 				if (found && found_row < total_lines) {
+					editor_break_undo_group(&g_editor);
 					g_editor.cursor_row = found_row;
-					const char *l = buffer_line(&g_editor.buffer, found_row);
 					int offset_x = (click_x >= gutter) ? (click_x - gutter) : 0;
-					int target_vcol = found_subline * content_w + offset_x;
-					g_editor.cursor_col = utf8_col_to_byte(l, target_vcol);
-					g_editor.target_visual_col = utf8_byte_to_col(l, g_editor.cursor_col);
+					g_editor.cursor_col = editor_soft_wrap_col_to_byte(&g_editor, found_row,
+																	   found_subline, offset_x, content_w);
+					editor_sync_target_col(&g_editor);
 				}
 			} else {
 				size_t target_row = g_editor.scroll_row + (size_t)(click_y - 1);
 				if (target_row < total_lines) {
+					editor_break_undo_group(&g_editor);
 					g_editor.cursor_row = target_row;
 					const char *l = buffer_line(&g_editor.buffer, target_row);
 					int target_vcol = (click_x >= gutter) ? (click_x - gutter + (int)g_editor.scroll_col) : 0;
-					g_editor.cursor_col = utf8_col_to_byte(l, target_vcol);
-					g_editor.target_visual_col = utf8_byte_to_col(l, g_editor.cursor_col);
+					g_editor.cursor_col = utf8_col_to_byte_tabs(l, target_vcol, g_editor.tab_size);
+					editor_sync_target_col(&g_editor);
 				}
 			}
 		}
@@ -722,8 +727,9 @@ static void handle_key_event(int ch, char *search_buf, size_t search_cap,
 		char open_path[PATH_MAX];
 		if (ui_file_dialog(&g_editor, FILE_DIALOG_OPEN, open_path, sizeof(open_path))) {
 			if (confirm_switch_file(open_path)) {
-				editor_open(&g_editor, open_path);
-				check_autosave_recovery(open_path);
+				if (editor_open(&g_editor, open_path)) {
+					check_autosave_recovery(open_path);
+				}
 			}
 		}
 	} else if (ch == CTRL_KEY('g') || ch == KEY_F(1)) {
@@ -918,14 +924,28 @@ int main(int argc, char *argv[])
 				return 1;
 			}
 			has_cli_wrap = true;
-		} else if (argv[i][0] != '-') {
+		} else if (strcmp(argv[i], "--") == 0) {
+			if (i + 1 < argc) {
+				file_to_open = argv[++i];
+			}
+			break;
+		} else if (argv[i][0] == '-' && argv[i][1] != '\0') {
+			fprintf(stderr, "Error: unknown option '%s'\n", argv[i]);
+			fprintf(stderr, "Try '%s --help' for more information.\n", argv[0]);
+			return 1;
+		} else {
 			file_to_open = argv[i];
 		}
 	}
 
 	/* Leave SIGWINCH to ncurses for async-signal-safe KEY_RESIZE delivery */
-	signal(SIGINT, handle_sigint);
-	signal(SIGTERM, handle_sigint);
+	struct sigaction sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = handle_sigint;
+	sigemptyset(&sa.sa_mask);
+	sa.sa_flags = 0; /* Allow blocking getch() to return ERR on SIGINT/SIGTERM */
+	sigaction(SIGINT, &sa, NULL);
+	sigaction(SIGTERM, &sa, NULL);
 
 	ui_init();
 	editor_init(&g_editor, file_to_open);
@@ -933,7 +953,8 @@ int main(int argc, char *argv[])
 	if (config_load(&cfg)) {
 		if (!has_cli_wrap) {
 			editor_set_wrap_mode(&g_editor, cfg.wrap_mode);
-			if (cfg.wrap_col >= 0) {
+			if (cfg.wrap_col == MDE_WRAP_COL_OFF ||
+				(cfg.wrap_col >= MDE_WRAP_COL_MIN && cfg.wrap_col <= MDE_WRAP_COL_MAX)) {
 				g_editor.wrap_col = cfg.wrap_col;
 			}
 		}
@@ -958,10 +979,11 @@ int main(int argc, char *argv[])
 	char search_buf[128] = {0};
 	bool last_search_forward = true;
 
-	while (!g_editor.quit_requested) {
+	while (!g_editor.quit_requested && !g_signal_exit) {
 		ui_draw(&g_editor);
 
 		int ch = getch();
+		if (g_signal_exit) break;
 		if (ch == ERR) continue;
 
 		editor_touch_key(&g_editor);
@@ -978,7 +1000,11 @@ int main(int argc, char *argv[])
 		}
 	}
 
-	if (!g_editor.buffer.is_dirty && g_editor.buffer.file_path) {
+	if (g_signal_exit) {
+		if (g_editor.buffer.is_dirty && g_editor.buffer.file_path) {
+			backup_create_autosave(g_editor.buffer.file_path, &g_editor.buffer);
+		}
+	} else if (!g_editor.buffer.is_dirty && g_editor.buffer.file_path) {
 		backup_remove_autosave(g_editor.buffer.file_path);
 	}
 	editor_free(&g_editor);

@@ -26,7 +26,8 @@ static void xml_escape(FILE *f, const char *s, size_t len)
 /** @brief Emit inline Markdown spans as structured XML elements, rewriting internal links. */
 static void xml_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 							size_t start_idx, size_t end_idx,
-							const ExportDocList *docs, size_t doc_idx)
+							const ExportDocList *docs, size_t doc_idx,
+							const ExportRefTable *refs)
 {
 	size_t s = start_idx;
 	while (s < end_idx) {
@@ -61,7 +62,14 @@ static void xml_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 		if (sp.type == MD_IMAGE_MARKER) {
 			const char *alt, *url;
 			size_t alt_len, url_len;
-			s = extract_link_or_image_span(raw, pl, s, end_idx, &alt, &alt_len, &url, &url_len);
+			bool is_ref = false;
+			s = extract_link_or_image_span_ex(raw, pl, s, end_idx, &alt, &alt_len, &url, &url_len, &is_ref);
+			if (is_ref && refs) {
+				const char *key = (url_len > 0) ? url : alt;
+				size_t key_len = (url_len > 0) ? url_len : alt_len;
+				const char *resolved = export_ref_table_lookup(refs, key, key_len);
+				if (resolved) { url = resolved; url_len = strlen(resolved); }
+			}
 			fputs("<image src=\"", f);
 			xml_escape(f, url, url_len);
 			fputs("\" alt=\"", f);
@@ -73,7 +81,14 @@ static void xml_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 		if (sp.type == MD_LINK_BRACKET && raw[sp.start] == '[') {
 			const char *ltext, *url;
 			size_t ltext_len, url_len;
-			s = extract_link_or_image_span(raw, pl, s, end_idx, &ltext, &ltext_len, &url, &url_len);
+			bool is_ref = false;
+			s = extract_link_or_image_span_ex(raw, pl, s, end_idx, &ltext, &ltext_len, &url, &url_len, &is_ref);
+			if (is_ref && refs) {
+				const char *key = (url_len > 0) ? url : ltext;
+				size_t key_len = (url_len > 0) ? url_len : ltext_len;
+				const char *resolved = export_ref_table_lookup(refs, key, key_len);
+				if (resolved) { url = resolved; url_len = strlen(resolved); }
+			}
 
 			char frag[128] = {0};
 			ssize_t target_idx = find_linked_doc_index(docs, doc_idx, url, url_len, frag, sizeof(frag));
@@ -137,6 +152,13 @@ static void xml_close_block(FILE *f, XmlBlockState *blk)
 static void export_builtin_xml_body(FILE *f, const ExportDocList *docs, size_t doc_idx)
 {
 	const Buffer *buf = docs->nodes[doc_idx].buf;
+	EpubMetadata fm_meta;
+	memset(&fm_meta, 0, sizeof(fm_meta));
+	size_t body_start = 0;
+	(void)epub_parse_front_matter(buf, &fm_meta, &body_start);
+
+	ExportRefTable refs;
+	export_ref_table_collect(&refs, buf, body_start);
 
 	XmlBlockState blk = XML_BLK_NONE;
 	bool in_code = false;
@@ -144,7 +166,7 @@ static void export_builtin_xml_body(FILE *f, const ExportDocList *docs, size_t d
 	char lang[32] = {0};
 
 	size_t nlines = buffer_line_count(buf);
-	for (size_t r = 0; r < nlines; ++r) {
+	for (size_t r = body_start; r < nlines; ++r) {
 		const char *raw = buffer_line(buf, r);
 		size_t len = buffer_line_len(buf, r);
 		bool was_in_code = in_code;
@@ -178,8 +200,8 @@ static void export_builtin_xml_body(FILE *f, const ExportDocList *docs, size_t d
 			continue;
 		}
 
-		if (len == 0) {
-			xml_close_block(f, &blk);
+		if (len == 0 || pl.is_link_ref_def) {
+			if (len == 0) xml_close_block(f, &blk);
 			md_parsed_line_free(&pl);
 			continue;
 		}
@@ -187,7 +209,7 @@ static void export_builtin_xml_body(FILE *f, const ExportDocList *docs, size_t d
 		if (pl.header_level > 0) {
 			xml_close_block(f, &blk);
 			fprintf(f, "  <heading level=\"%d\">", pl.header_level);
-			xml_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx);
+			xml_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
 			fputs("</heading>\n", f);
 		} else if (pl.is_hrule) {
 			xml_close_block(f, &blk);
@@ -199,7 +221,7 @@ static void export_builtin_xml_body(FILE *f, const ExportDocList *docs, size_t d
 				blk = XML_BLK_QUOTE;
 			}
 			fputs("    <paragraph>", f);
-			xml_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx);
+			xml_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
 			fputs("</paragraph>\n", f);
 		} else if (pl.is_footnote_def) {
 			xml_close_block(f, &blk);
@@ -208,8 +230,10 @@ static void export_builtin_xml_body(FILE *f, const ExportDocList *docs, size_t d
 			if (pl.span_count > 0) {
 				extract_footnote_def_id(raw, &pl.spans[0], &raw_fn, &id_len);
 			}
-			fprintf(f, "  <footnote id=\"fn-%.*s\">", (int)id_len, raw_fn);
-			xml_write_spans(f, raw, &pl, 1, pl.span_count, docs, doc_idx);
+			fputs("  <footnote id=\"fn-", f);
+			xml_escape(f, raw_fn, id_len);
+			fputs("\">", f);
+			xml_write_spans(f, raw, &pl, 1, pl.span_count, docs, doc_idx, &refs);
 			fputs("</footnote>\n", f);
 		} else if (pl.is_list_item) {
 			if (blk != XML_BLK_LIST) {
@@ -221,11 +245,11 @@ static void export_builtin_xml_body(FILE *f, const ExportDocList *docs, size_t d
 			}
 			if (pl.is_task) {
 				fprintf(f, "    <task checked=\"%s\">", pl.task_checked ? "true" : "false");
-				xml_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx);
+				xml_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
 				fputs("</task>\n", f);
 			} else {
 				fputs("    <item>", f);
-				xml_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx);
+				xml_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
 				fputs("</item>\n", f);
 			}
 		} else if (pl.is_table_row) {
@@ -250,7 +274,7 @@ static void export_builtin_xml_body(FILE *f, const ExportDocList *docs, size_t d
 				size_t cell_end = s;
 				while (cell_end < pl.span_count && pl.spans[cell_end].type != MD_TABLE_BORDER) cell_end++;
 				fputs("<cell>", f);
-				xml_write_spans(f, raw, &pl, s, cell_end, docs, doc_idx);
+				xml_write_spans(f, raw, &pl, s, cell_end, docs, doc_idx, &refs);
 				fputs("</cell>", f);
 				s = cell_end;
 			}
@@ -263,7 +287,7 @@ static void export_builtin_xml_body(FILE *f, const ExportDocList *docs, size_t d
 			} else {
 				fputc(' ', f);
 			}
-			xml_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx);
+			xml_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
 		}
 
 		md_parsed_line_free(&pl);
@@ -271,6 +295,7 @@ static void export_builtin_xml_body(FILE *f, const ExportDocList *docs, size_t d
 
 	if (code_open) fputs("</codeblock>\n", f);
 	xml_close_block(f, &blk);
+	export_ref_table_free(&refs);
 }
 
 /** @brief Export all collected document nodes to a structured XML file. */
@@ -283,9 +308,15 @@ bool export_builtin_xml(const ExportDocList *docs, const char *out_path,
 		return false;
 	}
 
+	EpubMetadata root_meta;
+	memset(&root_meta, 0, sizeof(root_meta));
+	size_t dummy_start = 0;
+	(void)epub_parse_front_matter(docs->nodes[0].buf, &root_meta, &dummy_start);
+	const char *doc_title = root_meta.title[0] ? root_meta.title : docs->nodes[0].title;
+
 	fputs("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n", f);
 	fputs("<document title=\"", f);
-	xml_escape(f, docs->nodes[0].title, strlen(docs->nodes[0].title));
+	xml_escape(f, doc_title, strlen(doc_title));
 	fputs("\">\n", f);
 
 	export_builtin_xml_body(f, docs, 0);
@@ -301,6 +332,10 @@ bool export_builtin_xml(const ExportDocList *docs, const char *out_path,
 	}
 
 	fputs("</document>\n", f);
-	fclose(f);
-	return true;
+	bool ok = (ferror(f) == 0);
+	if (fclose(f) != 0) ok = false;
+	if (!ok) {
+		set_str(err_msg, err_cap, "I/O error while writing XML file");
+	}
+	return ok;
 }

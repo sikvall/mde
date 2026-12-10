@@ -19,6 +19,8 @@
 #include <ctype.h>
 #include <time.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
 #include <limits.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -129,6 +131,11 @@ static void strbuf_xml_escape(EpubStrBuf *sb, const char *s, size_t len)
 	}
 }
 
+static void strbuf_xml_escape_cstr(EpubStrBuf *sb, const char *s)
+{
+	if (s) strbuf_xml_escape(sb, s, strlen(s));
+}
+
 /* =========================================================================
  * Internal EPUB Data Structures
  * ========================================================================= */
@@ -142,8 +149,23 @@ typedef struct {
 typedef struct {
 	char id[64];
 	char label[64];
+	size_t ref_ch_idx;
+	bool has_ref;
 	char *text_xhtml;
 } EpubFootnote;
+
+typedef struct {
+	size_t doc_idx;
+	size_t ch_idx;
+	char slug[128];
+} EpubHeadingTarget;
+
+typedef struct {
+	char id[64];
+	size_t def_ch_idx;
+	size_t ref_ch_idx;
+	bool has_ref;
+} EpubFootnoteLoc;
 
 typedef struct {
 	char id[64];                  /**< e.g., "ch001" */
@@ -170,6 +192,17 @@ typedef struct {
 	EpubMetadata meta;
 	EpubInternalChapter chapters[EPUB_MAX_CHAPTERS];
 	size_t chapter_count;
+	size_t active_ch_idx;
+	size_t *doc_start_ch;
+	size_t *doc_start_line;
+	ExportRefTable *doc_refs;
+	size_t doc_count;
+	EpubHeadingTarget *heading_targets;
+	size_t heading_target_count;
+	size_t heading_target_cap;
+	EpubFootnoteLoc *fn_locs;
+	size_t fn_loc_count;
+	size_t fn_loc_cap;
 	EpubBundledImage images[EPUB_MAX_IMAGES];
 	size_t image_count;
 	int current_play_order;
@@ -315,16 +348,52 @@ bool epub_parse_front_matter(const Buffer *buf, EpubMetadata *meta, size_t *out_
 	return false;
 }
 
-/** @brief Generate a valid random/pseudo UUID v4 string. */
+/** @brief Mix 64 bits with SplitMix64 for high-quality UUID fallback entropy. */
+static uint64_t splitmix64_next(uint64_t *state)
+{
+	uint64_t z = (*state += UINT64_C(0x9e3779b97f4a7c15));
+	z = (z ^ (z >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
+	z = (z ^ (z >> 27)) * UINT64_C(0x94d049bb133111eb);
+	return z ^ (z >> 31);
+}
+
+/** @brief Generate a valid random UUID v4 string using /dev/urandom with SplitMix64 fallback. */
 static void generate_uuid(char *out_uuid, size_t cap)
 {
 	if (!out_uuid || cap < 46) return;
-	unsigned int seed = (unsigned int)time(NULL) ^ (unsigned int)getpid();
-	unsigned char bytes[16];
-	for (int i = 0; i < 16; ++i) {
-		seed = seed * 1103515245 + 12345;
-		bytes[i] = (unsigned char)((seed >> 16) & 0xFF);
+	unsigned char bytes[16] = {0};
+	size_t got = 0;
+
+	int ufd = open("/dev/urandom", O_RDONLY);
+	if (ufd >= 0) {
+		while (got < sizeof(bytes)) {
+			ssize_t r = read(ufd, bytes + got, sizeof(bytes) - got);
+			if (r > 0) {
+				got += (size_t)r;
+			} else if (r < 0 && errno == EINTR) {
+				continue;
+			} else {
+				break;
+			}
+		}
+		close(ufd);
 	}
+
+	if (got < sizeof(bytes)) {
+		struct timespec rt = {0, 0}, mt = {0, 0};
+		clock_gettime(CLOCK_REALTIME, &rt);
+		clock_gettime(CLOCK_MONOTONIC, &mt);
+		uint64_t seed = ((uint64_t)rt.tv_sec << 32) ^ (uint64_t)rt.tv_nsec ^
+						((uint64_t)mt.tv_nsec << 16) ^ (uint64_t)getpid() ^
+						(uint64_t)(uintptr_t)out_uuid;
+		uint64_t a = splitmix64_next(&seed);
+		uint64_t b = splitmix64_next(&seed);
+		for (int i = 0; i < 8; ++i) {
+			bytes[i] = (unsigned char)((a >> (i * 8)) & 0xFF);
+			bytes[i + 8] = (unsigned char)((b >> (i * 8)) & 0xFF);
+		}
+	}
+
 	bytes[6] = (bytes[6] & 0x0F) | 0x40; /* Version 4 */
 	bytes[8] = (bytes[8] & 0x3F) | 0x80; /* Variant 1 */
 
@@ -405,7 +474,12 @@ static const char *bundle_image_file(EpubBookContext *ctx, const char *doc_base_
 		return NULL; /* Image file does not exist on disk */
 	}
 
-	/* Check if already registered */
+	char canon_img[PATH_MAX];
+	if (realpath(abs_img, canon_img)) {
+		set_str(abs_img, sizeof(abs_img), canon_img);
+	}
+
+	/* Check if already registered (canonicalized path prevents ./img vs img duplicates) */
 	for (size_t i = 0; i < ctx->image_count; ++i) {
 		if (strcmp(ctx->images[i].disk_path, abs_img) == 0) {
 			return ctx->images[i].filename;
@@ -436,6 +510,89 @@ static const char *bundle_image_file(EpubBookContext *ctx, const char *doc_base_
 	return img->filename;
 }
 
+static bool epub_record_heading_target(EpubBookContext *ctx, size_t doc_idx,
+									   size_t ch_idx, const char *slug)
+{
+	if (!ctx || !slug || !slug[0]) return true;
+	if (ctx->heading_target_count >= ctx->heading_target_cap) {
+		size_t new_cap = ctx->heading_target_cap == 0 ? 32 : ctx->heading_target_cap * 2;
+		EpubHeadingTarget *nt = (EpubHeadingTarget *)realloc(
+			ctx->heading_targets, new_cap * sizeof(EpubHeadingTarget));
+		if (!nt) return false;
+		ctx->heading_targets = nt;
+		ctx->heading_target_cap = new_cap;
+	}
+	EpubHeadingTarget *ht = &ctx->heading_targets[ctx->heading_target_count++];
+	ht->doc_idx = doc_idx;
+	ht->ch_idx = ch_idx;
+	set_str(ht->slug, sizeof(ht->slug), slug);
+	return true;
+}
+
+static ssize_t epub_find_heading_ch(const EpubBookContext *ctx, size_t doc_idx, const char *slug)
+{
+	if (!ctx || !slug || !slug[0]) return -1;
+	for (size_t i = 0; i < ctx->heading_target_count; ++i) {
+		if (ctx->heading_targets[i].doc_idx == doc_idx &&
+			strcmp(ctx->heading_targets[i].slug, slug) == 0) {
+			return (ssize_t)ctx->heading_targets[i].ch_idx;
+		}
+	}
+	return -1;
+}
+
+static EpubFootnoteLoc *epub_get_or_add_fn_loc(EpubBookContext *ctx, const char *id)
+{
+	if (!ctx || !id || !id[0]) return NULL;
+	for (size_t i = 0; i < ctx->fn_loc_count; ++i) {
+		if (strcmp(ctx->fn_locs[i].id, id) == 0) {
+			return &ctx->fn_locs[i];
+		}
+	}
+	if (ctx->fn_loc_count >= ctx->fn_loc_cap) {
+		size_t new_cap = ctx->fn_loc_cap == 0 ? 16 : ctx->fn_loc_cap * 2;
+		EpubFootnoteLoc *nf = (EpubFootnoteLoc *)realloc(
+			ctx->fn_locs, new_cap * sizeof(EpubFootnoteLoc));
+		if (!nf) return NULL;
+		ctx->fn_locs = nf;
+		ctx->fn_loc_cap = new_cap;
+	}
+	EpubFootnoteLoc *loc = &ctx->fn_locs[ctx->fn_loc_count++];
+	memset(loc, 0, sizeof(*loc));
+	set_str(loc->id, sizeof(loc->id), id);
+	return loc;
+}
+
+static const EpubFootnoteLoc *epub_find_fn_loc(const EpubBookContext *ctx, const char *id)
+{
+	if (!ctx || !id || !id[0]) return NULL;
+	for (size_t i = 0; i < ctx->fn_loc_count; ++i) {
+		if (strcmp(ctx->fn_locs[i].id, id) == 0) {
+			return &ctx->fn_locs[i];
+		}
+	}
+	return NULL;
+}
+
+static void extract_heading_text_slug(const char *raw, const MdParsedLine *pl,
+									  char *out_txt, size_t txt_cap,
+									  char *out_slug, size_t slug_cap)
+{
+	size_t hpos = 0;
+	for (size_t s = 0; s < pl->span_count; ++s) {
+		if (md_is_header_marker(pl->spans[s].type)) continue;
+		size_t sl = pl->spans[s].end - pl->spans[s].start;
+		if (hpos + sl >= txt_cap - 1) sl = txt_cap - 1 - hpos;
+		if (sl > 0) {
+			memcpy(out_txt + hpos, raw + pl->spans[s].start, sl);
+			hpos += sl;
+		}
+	}
+	out_txt[hpos] = '\0';
+	trim_whitespace(out_txt);
+	slugify_heading(out_txt, strlen(out_txt), out_slug, slug_cap);
+}
+
 static void xhtml_write_spans(EpubBookContext *ctx, EpubStrBuf *sb,
 			      const char *raw, const MdParsedLine *pl,
 			      size_t start_idx, size_t end_idx,
@@ -443,6 +600,9 @@ static void xhtml_write_spans(EpubBookContext *ctx, EpubStrBuf *sb,
 {
 	size_t s = start_idx;
 	const char *doc_base = docs->nodes[doc_idx].base_dir;
+	const ExportRefTable *refs = (ctx->doc_refs && doc_idx < ctx->doc_count)
+									 ? &ctx->doc_refs[doc_idx]
+									 : NULL;
 
 	while (s < end_idx) {
 		MdSpan sp = pl->spans[s];
@@ -460,12 +620,22 @@ static void xhtml_write_spans(EpubBookContext *ctx, EpubStrBuf *sb,
 			memcpy(fn_label, fn, fn_len);
 			fn_label[fn_len] = '\0';
 
-			strbuf_puts(sb, "<a href=\"#fn-");
-			strbuf_xml_escape(sb, fn_label, strlen(fn_label));
+			const EpubFootnoteLoc *loc = epub_find_fn_loc(ctx, fn_label);
+			strbuf_puts(sb, "<a href=\"");
+			if (loc && loc->def_ch_idx < ctx->chapter_count &&
+				loc->def_ch_idx != ctx->active_ch_idx) {
+				strbuf_puts(sb, ctx->chapters[loc->def_ch_idx].filename);
+			}
+			strbuf_puts(sb, "#fn-");
+			strbuf_xml_escape_cstr(sb, fn_label);
 			strbuf_puts(sb, "\" id=\"fnref-");
-			strbuf_xml_escape(sb, fn_label, strlen(fn_label));
-			strbuf_puts(sb, "\" class=\"noteref\" epub:type=\"noteref\"><sup>[");
-			strbuf_xml_escape(sb, fn_label, strlen(fn_label));
+			strbuf_xml_escape_cstr(sb, fn_label);
+			if (ctx->version == EPUB_VERSION_3) {
+				strbuf_puts(sb, "\" class=\"noteref\" epub:type=\"noteref\"><sup>[");
+			} else {
+				strbuf_puts(sb, "\" class=\"noteref\"><sup>[");
+			}
+			strbuf_xml_escape_cstr(sb, fn_label);
 			strbuf_puts(sb, "]</sup></a>");
 			s++;
 			continue;
@@ -486,12 +656,22 @@ static void xhtml_write_spans(EpubBookContext *ctx, EpubStrBuf *sb,
 		if (sp.type == MD_IMAGE_MARKER) {
 			const char *alt, *url;
 			size_t alt_len, url_len;
-			s = extract_link_or_image_span(raw, pl, s, end_idx, &alt, &alt_len, &url, &url_len);
+			bool is_ref = false;
+			s = extract_link_or_image_span_ex(raw, pl, s, end_idx, &alt, &alt_len, &url, &url_len, &is_ref);
+			if (is_ref && refs) {
+				const char *key = (url_len > 0) ? url : alt;
+				size_t key_len = (url_len > 0) ? url_len : alt_len;
+				const char *resolved = export_ref_table_lookup(refs, key, key_len);
+				if (resolved) {
+					url = resolved;
+					url_len = strlen(resolved);
+				}
+			}
 
 			const char *bundled_name = bundle_image_file(ctx, doc_base, url, url_len, false);
 			strbuf_puts(sb, "<img src=\"");
 			if (bundled_name) {
-				strbuf_puts(sb, bundled_name);
+				strbuf_xml_escape_cstr(sb, bundled_name);
 			} else {
 				strbuf_xml_escape(sb, url, url_len);
 			}
@@ -504,34 +684,67 @@ static void xhtml_write_spans(EpubBookContext *ctx, EpubStrBuf *sb,
 		if (sp.type == MD_LINK_BRACKET && raw[sp.start] == '[') {
 			const char *ltext, *url;
 			size_t ltext_len, url_len;
-			s = extract_link_or_image_span(raw, pl, s, end_idx, &ltext, &ltext_len, &url, &url_len);
+			bool is_ref = false;
+			s = extract_link_or_image_span_ex(raw, pl, s, end_idx, &ltext, &ltext_len, &url, &url_len, &is_ref);
+			if (is_ref && refs) {
+				const char *key = (url_len > 0) ? url : ltext;
+				size_t key_len = (url_len > 0) ? url_len : ltext_len;
+				const char *resolved = export_ref_table_lookup(refs, key, key_len);
+				if (resolved) {
+					url = resolved;
+					url_len = strlen(resolved);
+				}
+			}
 
 			char frag[128] = {0};
 			ssize_t target_idx = find_linked_doc_index(docs, doc_idx, url, url_len, frag, sizeof(frag));
 
 			strbuf_puts(sb, "<a href=\"");
 			if (target_idx >= 0) {
-				/* Find chapter filename matching target_idx */
-				const char *target_anchor = docs->nodes[target_idx].anchor_id;
-				const char *target_ch_file = "ch001.xhtml";
-				for (size_t c = 0; c < ctx->chapter_count; ++c) {
-					if (strcmp(ctx->chapters[c].doc_anchor_id, target_anchor) == 0) {
-						target_ch_file = ctx->chapters[c].filename;
-						break;
+				size_t tidx = (size_t)target_idx;
+				size_t target_ch = (tidx < ctx->doc_count && ctx->doc_start_ch)
+									   ? ctx->doc_start_ch[tidx]
+									   : 0;
+				char slug[128] = {0};
+				if (frag[0]) {
+					slugify_heading(frag, strlen(frag), slug, sizeof(slug));
+					ssize_t h_ch = epub_find_heading_ch(ctx, tidx, slug);
+					if (h_ch >= 0) target_ch = (size_t)h_ch;
+				}
+				if (target_ch >= ctx->chapter_count) target_ch = 0;
+
+				const char *target_ch_file = ctx->chapters[target_ch].filename;
+				if (target_ch != ctx->active_ch_idx) {
+					strbuf_puts(sb, target_ch_file);
+					if (slug[0]) {
+						strbuf_putc(sb, '#');
+						strbuf_xml_escape_cstr(sb, slug);
+					} else if (target_ch == ctx->doc_start_ch[tidx] &&
+							   strcmp(ctx->chapters[target_ch].doc_anchor_id, docs->nodes[tidx].anchor_id) != 0) {
+						strbuf_putc(sb, '#');
+						strbuf_xml_escape_cstr(sb, docs->nodes[tidx].anchor_id);
+					}
+				} else {
+					if (slug[0]) {
+						strbuf_putc(sb, '#');
+						strbuf_xml_escape_cstr(sb, slug);
+					} else if (tidx > 0) {
+						strbuf_putc(sb, '#');
+						strbuf_xml_escape_cstr(sb, docs->nodes[tidx].anchor_id);
+					} else {
+						strbuf_puts(sb, target_ch_file);
 					}
 				}
-				if (frag[0]) {
-					char slug[128];
-					slugify_heading(frag, strlen(frag), slug, sizeof(slug));
-					strbuf_printf(sb, "%s#%s", target_ch_file, slug);
-				} else {
-					strbuf_puts(sb, target_ch_file);
-				}
 			} else if (url_len > 0 && url[0] == '#') {
-				/* Same-document anchor */
+				/* Same-document anchor (supports cross-chapter split anchors too) */
 				char slug[128];
 				slugify_heading(url + 1, url_len - 1, slug, sizeof(slug));
-				strbuf_printf(sb, "#%s", slug);
+				ssize_t h_ch = epub_find_heading_ch(ctx, doc_idx, slug);
+				if (h_ch >= 0 && (size_t)h_ch != ctx->active_ch_idx && (size_t)h_ch < ctx->chapter_count) {
+					strbuf_puts(sb, ctx->chapters[(size_t)h_ch].filename);
+				}
+				strbuf_putc(sb, '#');
+				strbuf_xml_escape_cstr(sb, slug);
 			} else {
 				strbuf_xml_escape(sb, url, url_len);
 			}
@@ -582,7 +795,162 @@ static void start_new_chapter(EpubBookContext *ctx, const char *title, const cha
 	strbuf_init(&ch->body);
 }
 
-/** @brief Process body lines of a document node into the book chapters. */
+/** @brief Pre-pass registering all chapters, doc start indices, heading targets, and footnote locations. */
+static bool prescan_book_layout(EpubBookContext *ctx, const ExportDocList *docs,
+								size_t root_body_start, bool split_h1)
+{
+	ctx->doc_count = docs->count;
+	ctx->doc_start_ch = (size_t *)calloc(docs->count, sizeof(size_t));
+	ctx->doc_start_line = (size_t *)calloc(docs->count, sizeof(size_t));
+	ctx->doc_refs = (ExportRefTable *)calloc(docs->count, sizeof(ExportRefTable));
+	if (!ctx->doc_start_ch || !ctx->doc_start_line || !ctx->doc_refs) return false;
+
+	for (size_t d = 0; d < docs->count; ++d) {
+		size_t s_line = (d == 0) ? root_body_start : 0;
+		if (d > 0) {
+			EpubMetadata dm;
+			memset(&dm, 0, sizeof(dm));
+			(void)epub_parse_front_matter(docs->nodes[d].buf, &dm, &s_line);
+		}
+		ctx->doc_start_line[d] = s_line;
+		export_ref_table_collect(&ctx->doc_refs[d], docs->nodes[d].buf, s_line);
+	}
+
+	const char *init_title = docs->nodes[0].title[0] ? docs->nodes[0].title : "Introduction";
+	start_new_chapter(ctx, init_title, docs->nodes[0].anchor_id);
+	bool ch_has_body = false;
+
+	for (size_t d = 0; d < docs->count; ++d) {
+		const Buffer *buf = docs->nodes[d].buf;
+		size_t nlines = buffer_line_count(buf);
+		bool doc_assigned = (d == 0);
+		ctx->doc_start_ch[d] = ctx->chapter_count - 1;
+
+		bool in_code = false;
+		bool code_open = false;
+		char lang[32] = {0};
+
+		for (size_t r = ctx->doc_start_line[d]; r < nlines; ++r) {
+			const char *raw = buffer_line(buf, r);
+			size_t len = buffer_line_len(buf, r);
+			bool was_in_code = in_code;
+
+			MdParsedLine pl;
+			md_parse_line(raw, len, &in_code, lang, sizeof(lang), &pl);
+
+			if (pl.is_code_block && pl.span_count > 0 && pl.spans[0].type == MD_CODE_FENCE) {
+				if (d > 0 && !doc_assigned) {
+					if (split_h1 && ch_has_body && ctx->chapter_count < EPUB_MAX_CHAPTERS) {
+						start_new_chapter(ctx, docs->nodes[d].title[0] ? docs->nodes[d].title : "Section",
+										  docs->nodes[d].anchor_id);
+						ch_has_body = false;
+					}
+					ctx->doc_start_ch[d] = ctx->chapter_count - 1;
+					doc_assigned = true;
+				}
+				if (!was_in_code && in_code) code_open = true;
+				else if (was_in_code && !in_code) code_open = false;
+				ch_has_body = true;
+				md_parsed_line_free(&pl);
+				continue;
+			}
+
+			if (code_open) {
+				ch_has_body = true;
+				md_parsed_line_free(&pl);
+				continue;
+			}
+
+			if (len == 0 || pl.is_link_ref_def) {
+				md_parsed_line_free(&pl);
+				continue;
+			}
+
+			if (pl.is_footnote_def) {
+				const char *raw_fn = "";
+				size_t id_len = 0;
+				if (pl.span_count > 0) {
+					extract_footnote_def_id(raw, &pl.spans[0], &raw_fn, &id_len);
+				}
+				char fn_id[64];
+				if (id_len >= sizeof(fn_id)) id_len = sizeof(fn_id) - 1;
+				if (id_len > 0) memcpy(fn_id, raw_fn, id_len);
+				fn_id[id_len] = '\0';
+				EpubFootnoteLoc *loc = epub_get_or_add_fn_loc(ctx, fn_id);
+				if (loc) loc->def_ch_idx = ctx->chapter_count - 1;
+				md_parsed_line_free(&pl);
+				continue;
+			}
+
+			if (pl.is_table_row && is_table_sep_row(raw, len)) {
+				md_parsed_line_free(&pl);
+				continue;
+			}
+
+			if (pl.header_level > 0) {
+				char htxt[256];
+				char slug[128];
+				extract_heading_text_slug(raw, &pl, htxt, sizeof(htxt), slug, sizeof(slug));
+
+				if (pl.header_level == 1 && split_h1) {
+					if (ch_has_body && ctx->chapter_count < EPUB_MAX_CHAPTERS) {
+						start_new_chapter(ctx, htxt, docs->nodes[d].anchor_id);
+						ch_has_body = false;
+					} else {
+						snprintf(ctx->chapters[ctx->chapter_count - 1].title,
+								 sizeof(ctx->chapters[ctx->chapter_count - 1].title), "%s", htxt);
+					}
+					if (!doc_assigned) {
+						ctx->doc_start_ch[d] = ctx->chapter_count - 1;
+						doc_assigned = true;
+					}
+				} else if (d > 0 && !doc_assigned) {
+					if (split_h1 && ch_has_body && ctx->chapter_count < EPUB_MAX_CHAPTERS) {
+						start_new_chapter(ctx, docs->nodes[d].title[0] ? docs->nodes[d].title : "Section",
+										  docs->nodes[d].anchor_id);
+						ch_has_body = false;
+					}
+					ctx->doc_start_ch[d] = ctx->chapter_count - 1;
+					doc_assigned = true;
+				}
+				(void)epub_record_heading_target(ctx, d, ctx->chapter_count - 1, slug);
+			} else if (d > 0 && !doc_assigned) {
+				if (split_h1 && ch_has_body && ctx->chapter_count < EPUB_MAX_CHAPTERS) {
+					start_new_chapter(ctx, docs->nodes[d].title[0] ? docs->nodes[d].title : "Section",
+									  docs->nodes[d].anchor_id);
+					ch_has_body = false;
+				}
+				ctx->doc_start_ch[d] = ctx->chapter_count - 1;
+				doc_assigned = true;
+			}
+
+			/* Scan for footnote references to track cross-chapter backlinks */
+			for (size_t s = 0; s < pl.span_count; ++s) {
+				if (pl.spans[s].type == MD_FOOTNOTE_REF) {
+					const char *fn = raw + pl.spans[s].start + 2;
+					size_t fn_len = (pl.spans[s].end > pl.spans[s].start + 3)
+										? (pl.spans[s].end - pl.spans[s].start - 3)
+										: 0;
+					char fn_id[64];
+					if (fn_len >= sizeof(fn_id)) fn_len = sizeof(fn_id) - 1;
+					if (fn_len > 0) memcpy(fn_id, fn, fn_len);
+					fn_id[fn_len] = '\0';
+					EpubFootnoteLoc *loc = epub_get_or_add_fn_loc(ctx, fn_id);
+					if (loc && !loc->has_ref) {
+						loc->has_ref = true;
+						loc->ref_ch_idx = ctx->chapter_count - 1;
+					}
+				}
+			}
+
+			ch_has_body = true;
+			md_parsed_line_free(&pl);
+		}
+	}
+	return true;
+}
+
+/** @brief Process body lines of a document node into pre-registered book chapters. */
 static void process_doc_lines(EpubBookContext *ctx, const ExportDocList *docs, size_t doc_idx,
 							  size_t start_line, bool split_h1)
 {
@@ -592,15 +960,17 @@ static void process_doc_lines(EpubBookContext *ctx, const ExportDocList *docs, s
 	XhtmlBlockState blk = XHTML_BLK_NONE;
 	bool in_code = false;
 	bool code_tag_open = false;
+	bool doc_assigned = (doc_idx == 0);
 	char lang[32] = {0};
 
-	/* Ensure at least one chapter exists */
-	if (ctx->chapter_count == 0) {
-		const char *t = docs->nodes[doc_idx].title[0] ? docs->nodes[doc_idx].title : "Introduction";
-		start_new_chapter(ctx, t, docs->nodes[doc_idx].anchor_id);
-	}
+	EpubInternalChapter *cur_ch = &ctx->chapters[ctx->active_ch_idx];
 
-	EpubInternalChapter *cur_ch = &ctx->chapters[ctx->chapter_count - 1];
+	/* When splitting is disabled, place an anchor target for linked document sections */
+	if (!split_h1 && doc_idx > 0) {
+		strbuf_puts(&cur_ch->body, "<div id=\"");
+		strbuf_xml_escape_cstr(&cur_ch->body, docs->nodes[doc_idx].anchor_id);
+		strbuf_puts(&cur_ch->body, "\"></div>\n");
+	}
 
 	for (size_t r = start_line; r < nlines; ++r) {
 		const char *raw = buffer_line(buf, r);
@@ -612,6 +982,14 @@ static void process_doc_lines(EpubBookContext *ctx, const ExportDocList *docs, s
 
 		/* Fenced code block transitions */
 		if (pl.is_code_block && pl.span_count > 0 && pl.spans[0].type == MD_CODE_FENCE) {
+			if (doc_idx > 0 && !doc_assigned) {
+				if (split_h1 && cur_ch->body.len > 0 && ctx->active_ch_idx + 1 < ctx->chapter_count) {
+					close_xhtml_block(&cur_ch->body, &blk);
+					ctx->active_ch_idx++;
+					cur_ch = &ctx->chapters[ctx->active_ch_idx];
+				}
+				doc_assigned = true;
+			}
 			close_xhtml_block(&cur_ch->body, &blk);
 			if (!was_in_code && in_code) {
 				if (lang[0]) {
@@ -637,8 +1015,8 @@ static void process_doc_lines(EpubBookContext *ctx, const ExportDocList *docs, s
 			continue;
 		}
 
-		if (len == 0) {
-			close_xhtml_block(&cur_ch->body, &blk);
+		if (len == 0 || pl.is_link_ref_def) {
+			if (len == 0) close_xhtml_block(&cur_ch->body, &blk);
 			md_parsed_line_free(&pl);
 			continue;
 		}
@@ -648,47 +1026,42 @@ static void process_doc_lines(EpubBookContext *ctx, const ExportDocList *docs, s
 			close_xhtml_block(&cur_ch->body, &blk);
 
 			char htxt[256];
-			size_t hpos = 0;
-			for (size_t s = 0; s < pl.span_count; ++s) {
-				if (md_is_header_marker(pl.spans[s].type)) continue;
-				size_t sl = pl.spans[s].end - pl.spans[s].start;
-				if (hpos + sl >= sizeof(htxt) - 1) sl = sizeof(htxt) - 1 - hpos;
-				if (sl > 0) { memcpy(htxt + hpos, raw + pl.spans[s].start, sl); hpos += sl; }
-			}
-			htxt[hpos] = '\0';
-			trim_whitespace(htxt);
-
 			char slug[128];
-			slugify_heading(htxt, strlen(htxt), slug, sizeof(slug));
+			extract_heading_text_slug(raw, &pl, htxt, sizeof(htxt), slug, sizeof(slug));
 
 			if (pl.header_level == 1 && split_h1) {
-				/* If current chapter already has text, split into a new chapter! */
-				if (cur_ch->body.len > 0) {
-					start_new_chapter(ctx, htxt, docs->nodes[doc_idx].anchor_id);
-					cur_ch = &ctx->chapters[ctx->chapter_count - 1];
-				} else {
-					snprintf(cur_ch->title, sizeof(cur_ch->title), "%s", htxt);
+				if (cur_ch->body.len > 0 && ctx->active_ch_idx + 1 < ctx->chapter_count) {
+					ctx->active_ch_idx++;
+					cur_ch = &ctx->chapters[ctx->active_ch_idx];
 				}
-			} else if (pl.header_level >= 2 && pl.header_level <= 3) {
-				if (cur_ch->subhead_count < EPUB_MAX_SUBHEADS) {
-					EpubSubhead *sh = &cur_ch->subheads[cur_ch->subhead_count++];
-					snprintf(sh->title, sizeof(sh->title), "%s", htxt);
-					snprintf(sh->slug, sizeof(sh->slug), "%s", slug);
-					sh->level = pl.header_level;
+				doc_assigned = true;
+			} else {
+				if (doc_idx > 0 && !doc_assigned) {
+					if (split_h1 && cur_ch->body.len > 0 && ctx->active_ch_idx + 1 < ctx->chapter_count) {
+						ctx->active_ch_idx++;
+						cur_ch = &ctx->chapters[ctx->active_ch_idx];
+					}
+					doc_assigned = true;
+				}
+				if (pl.header_level >= 2 && pl.header_level <= 3) {
+					if (cur_ch->subhead_count < EPUB_MAX_SUBHEADS) {
+						EpubSubhead *sh = &cur_ch->subheads[cur_ch->subhead_count++];
+						snprintf(sh->title, sizeof(sh->title), "%.*s", (int)(sizeof(sh->title) - 1), htxt);
+						snprintf(sh->slug, sizeof(sh->slug), "%.*s", (int)(sizeof(sh->slug) - 1), slug);
+						sh->level = pl.header_level;
+					}
 				}
 			}
 
 			if (slug[0]) {
-				strbuf_printf(&cur_ch->body, "<h%d id=\"%s\">", pl.header_level, slug);
+				strbuf_printf(&cur_ch->body, "<h%d id=\"", pl.header_level);
+				strbuf_xml_escape_cstr(&cur_ch->body, slug);
+				strbuf_puts(&cur_ch->body, "\">");
 			} else {
 				strbuf_printf(&cur_ch->body, "<h%d>", pl.header_level);
 			}
 			xhtml_write_spans(ctx, &cur_ch->body, raw, &pl, 0, pl.span_count, docs, doc_idx);
 			strbuf_printf(&cur_ch->body, "</h%d>\n", pl.header_level);
-
-		} else if (pl.is_hrule) {
-			close_xhtml_block(&cur_ch->body, &blk);
-			strbuf_puts(&cur_ch->body, "<hr />\n");
 
 		} else if (pl.is_footnote_def) {
 			close_xhtml_block(&cur_ch->body, &blk);
@@ -707,6 +1080,15 @@ static void process_doc_lines(EpubBookContext *ctx, const ExportDocList *docs, s
 				if (fn_id_len > 0) memcpy(fn->id, raw_fn, fn_id_len);
 				fn->id[fn_id_len] = '\0';
 
+				const EpubFootnoteLoc *loc = epub_find_fn_loc(ctx, fn->id);
+				if (loc && loc->has_ref) {
+					fn->has_ref = true;
+					fn->ref_ch_idx = loc->ref_ch_idx;
+				} else {
+					fn->has_ref = false;
+					fn->ref_ch_idx = ctx->active_ch_idx;
+				}
+
 				EpubStrBuf tmp;
 				strbuf_init(&tmp);
 				xhtml_write_spans(ctx, &tmp, raw, &pl, 1, pl.span_count, docs, doc_idx);
@@ -714,75 +1096,86 @@ static void process_doc_lines(EpubBookContext *ctx, const ExportDocList *docs, s
 				strbuf_free(&tmp);
 			}
 
-		} else if (pl.is_blockquote) {
-			if (blk != XHTML_BLK_QUOTE) {
-				close_xhtml_block(&cur_ch->body, &blk);
-				strbuf_puts(&cur_ch->body, "<blockquote>\n");
-				blk = XHTML_BLK_QUOTE;
-			}
-			strbuf_puts(&cur_ch->body, "  <p>");
-			xhtml_write_spans(ctx, &cur_ch->body, raw, &pl, 0, pl.span_count, docs, doc_idx);
-			strbuf_puts(&cur_ch->body, "</p>\n");
-
-		} else if (pl.is_list_item) {
-			XhtmlBlockState want = pl.is_task ? XHTML_BLK_TASK
-											  : (is_ordered_bullet(raw, len) ? XHTML_BLK_OL : XHTML_BLK_UL);
-			if (blk != want) {
-				close_xhtml_block(&cur_ch->body, &blk);
-				if (want == XHTML_BLK_TASK) strbuf_puts(&cur_ch->body, "<ul class=\"task-list\">\n");
-				else if (want == XHTML_BLK_OL) strbuf_puts(&cur_ch->body, "<ol>\n");
-				else strbuf_puts(&cur_ch->body, "<ul>\n");
-				blk = want;
-			}
-			if (pl.is_task) {
-				strbuf_printf(&cur_ch->body, "  <li><input type=\"checkbox\" disabled=\"disabled\"%s /> ",
-							  pl.task_checked ? " checked=\"checked\"" : "");
-			} else {
-				strbuf_puts(&cur_ch->body, "  <li>");
-			}
-			xhtml_write_spans(ctx, &cur_ch->body, raw, &pl, 0, pl.span_count, docs, doc_idx);
-			strbuf_puts(&cur_ch->body, "</li>\n");
-
-		} else if (pl.is_table_row) {
-			if (is_table_sep_row(raw, len)) {
-				md_parsed_line_free(&pl);
-				continue;
-			}
-			bool is_hdr = false;
-			if (blk != XHTML_BLK_TABLE) {
-				close_xhtml_block(&cur_ch->body, &blk);
-				strbuf_puts(&cur_ch->body, "<table>\n");
-				blk = XHTML_BLK_TABLE;
-				if (r + 1 < nlines &&
-					is_table_sep_row(buffer_line(buf, r + 1), buffer_line_len(buf, r + 1))) {
-					is_hdr = true;
-				}
-				strbuf_puts(&cur_ch->body, is_hdr ? "<thead>\n" : "<tbody>\n");
-			}
-			const char *cell_tag = is_hdr ? "th" : "td";
-			strbuf_puts(&cur_ch->body, "  <tr>");
-			size_t s = 0;
-			while (s < pl.span_count) {
-				if (pl.spans[s].type == MD_TABLE_BORDER) { s++; continue; }
-				size_t cell_end = s;
-				while (cell_end < pl.span_count && pl.spans[cell_end].type != MD_TABLE_BORDER) cell_end++;
-				strbuf_printf(&cur_ch->body, "<%s>", cell_tag);
-				xhtml_write_spans(ctx, &cur_ch->body, raw, &pl, s, cell_end, docs, doc_idx);
-				strbuf_printf(&cur_ch->body, "</%s>", cell_tag);
-				s = cell_end;
-			}
-			strbuf_puts(&cur_ch->body, "</tr>\n");
-			if (is_hdr) strbuf_puts(&cur_ch->body, "</thead>\n<tbody>\n");
-
 		} else {
-			if (blk != XHTML_BLK_PARA) {
-				close_xhtml_block(&cur_ch->body, &blk);
-				strbuf_puts(&cur_ch->body, "<p>");
-				blk = XHTML_BLK_PARA;
-			} else {
-				strbuf_putc(&cur_ch->body, ' ');
+			if (doc_idx > 0 && !doc_assigned && !(pl.is_table_row && is_table_sep_row(raw, len))) {
+				if (split_h1 && cur_ch->body.len > 0 && ctx->active_ch_idx + 1 < ctx->chapter_count) {
+					close_xhtml_block(&cur_ch->body, &blk);
+					ctx->active_ch_idx++;
+					cur_ch = &ctx->chapters[ctx->active_ch_idx];
+				}
+				doc_assigned = true;
 			}
-			xhtml_write_spans(ctx, &cur_ch->body, raw, &pl, 0, pl.span_count, docs, doc_idx);
+
+			if (pl.is_hrule) {
+				close_xhtml_block(&cur_ch->body, &blk);
+				strbuf_puts(&cur_ch->body, "<hr />\n");
+			} else if (pl.is_blockquote) {
+				if (blk != XHTML_BLK_QUOTE) {
+					close_xhtml_block(&cur_ch->body, &blk);
+					strbuf_puts(&cur_ch->body, "<blockquote>\n");
+					blk = XHTML_BLK_QUOTE;
+				}
+				strbuf_puts(&cur_ch->body, "  <p>");
+				xhtml_write_spans(ctx, &cur_ch->body, raw, &pl, 0, pl.span_count, docs, doc_idx);
+				strbuf_puts(&cur_ch->body, "</p>\n");
+			} else if (pl.is_list_item) {
+				XhtmlBlockState want = pl.is_task ? XHTML_BLK_TASK
+												  : (is_ordered_bullet(raw, len) ? XHTML_BLK_OL : XHTML_BLK_UL);
+				if (blk != want) {
+					close_xhtml_block(&cur_ch->body, &blk);
+					if (want == XHTML_BLK_TASK) strbuf_puts(&cur_ch->body, "<ul class=\"task-list\">\n");
+					else if (want == XHTML_BLK_OL) strbuf_puts(&cur_ch->body, "<ol>\n");
+					else strbuf_puts(&cur_ch->body, "<ul>\n");
+					blk = want;
+				}
+				if (pl.is_task) {
+					strbuf_printf(&cur_ch->body, "  <li><input type=\"checkbox\" disabled=\"disabled\"%s /> ",
+								  pl.task_checked ? " checked=\"checked\"" : "");
+				} else {
+					strbuf_puts(&cur_ch->body, "  <li>");
+				}
+				xhtml_write_spans(ctx, &cur_ch->body, raw, &pl, 0, pl.span_count, docs, doc_idx);
+				strbuf_puts(&cur_ch->body, "</li>\n");
+			} else if (pl.is_table_row) {
+				if (is_table_sep_row(raw, len)) {
+					md_parsed_line_free(&pl);
+					continue;
+				}
+				bool is_hdr = false;
+				if (blk != XHTML_BLK_TABLE) {
+					close_xhtml_block(&cur_ch->body, &blk);
+					strbuf_puts(&cur_ch->body, "<table>\n");
+					blk = XHTML_BLK_TABLE;
+					if (r + 1 < nlines &&
+						is_table_sep_row(buffer_line(buf, r + 1), buffer_line_len(buf, r + 1))) {
+						is_hdr = true;
+					}
+					strbuf_puts(&cur_ch->body, is_hdr ? "<thead>\n" : "<tbody>\n");
+				}
+				const char *cell_tag = is_hdr ? "th" : "td";
+				strbuf_puts(&cur_ch->body, "  <tr>");
+				size_t s = 0;
+				while (s < pl.span_count) {
+					if (pl.spans[s].type == MD_TABLE_BORDER) { s++; continue; }
+					size_t cell_end = s;
+					while (cell_end < pl.span_count && pl.spans[cell_end].type != MD_TABLE_BORDER) cell_end++;
+					strbuf_printf(&cur_ch->body, "<%s>", cell_tag);
+					xhtml_write_spans(ctx, &cur_ch->body, raw, &pl, s, cell_end, docs, doc_idx);
+					strbuf_printf(&cur_ch->body, "</%s>", cell_tag);
+					s = cell_end;
+				}
+				strbuf_puts(&cur_ch->body, "</tr>\n");
+				if (is_hdr) strbuf_puts(&cur_ch->body, "</thead>\n<tbody>\n");
+			} else {
+				if (blk != XHTML_BLK_PARA) {
+					close_xhtml_block(&cur_ch->body, &blk);
+					strbuf_puts(&cur_ch->body, "<p>");
+					blk = XHTML_BLK_PARA;
+				} else {
+					strbuf_putc(&cur_ch->body, ' ');
+				}
+				xhtml_write_spans(ctx, &cur_ch->body, raw, &pl, 0, pl.span_count, docs, doc_idx);
+			}
 		}
 
 		md_parsed_line_free(&pl);
@@ -807,7 +1200,11 @@ static char *build_chapter_complete_xhtml(const EpubBookContext *ctx, size_t ch_
 	if (ctx->version == EPUB_VERSION_3) {
 		strbuf_puts(&sb, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
 		strbuf_puts(&sb, "<!DOCTYPE html>\n");
-		strbuf_printf(&sb, "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"%s\" lang=\"%s\">\n", lang, lang);
+		strbuf_puts(&sb, "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"");
+		strbuf_xml_escape_cstr(&sb, lang);
+		strbuf_puts(&sb, "\" lang=\"");
+		strbuf_xml_escape_cstr(&sb, lang);
+		strbuf_puts(&sb, "\">\n");
 		strbuf_puts(&sb, "<head>\n");
 		strbuf_puts(&sb, "  <meta charset=\"utf-8\" />\n");
 		strbuf_puts(&sb, "  <title>");
@@ -819,7 +1216,9 @@ static char *build_chapter_complete_xhtml(const EpubBookContext *ctx, size_t ch_
 	} else {
 		strbuf_puts(&sb, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
 		strbuf_puts(&sb, "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.1//EN\" \"http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd\">\n");
-		strbuf_printf(&sb, "<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"%s\">\n", lang);
+		strbuf_puts(&sb, "<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"");
+		strbuf_xml_escape_cstr(&sb, lang);
+		strbuf_puts(&sb, "\">\n");
 		strbuf_puts(&sb, "<head>\n");
 		strbuf_puts(&sb, "  <meta http-equiv=\"Content-Type\" content=\"application/xhtml+xml; charset=utf-8\" />\n");
 		strbuf_puts(&sb, "  <title>");
@@ -837,12 +1236,35 @@ static char *build_chapter_complete_xhtml(const EpubBookContext *ctx, size_t ch_
 
 	/* Footnotes block at end of chapter if any */
 	if (ch->footnote_count > 0) {
-		strbuf_puts(&sb, "\n<div class=\"footnotes\" epub:type=\"footnotes\">\n  <hr />\n");
+		if (ctx->version == EPUB_VERSION_3) {
+			strbuf_puts(&sb, "\n<div class=\"footnotes\" epub:type=\"footnotes\">\n  <hr />\n");
+		} else {
+			strbuf_puts(&sb, "\n<div class=\"footnotes\">\n  <hr />\n");
+		}
 		for (size_t f = 0; f < ch->footnote_count; ++f) {
 			const EpubFootnote *fn = &ch->footnotes[f];
-			strbuf_printf(&sb, "  <aside id=\"fn-%s\" class=\"footnote\" epub:type=\"footnote\">\n", fn->id);
-			strbuf_printf(&sb, "    <p><sup>[%s]</sup> %s <a href=\"#fnref-%s\" class=\"fnback\" role=\"doc-backlink\">↩</a></p>\n",
-						  fn->label, fn->text_xhtml ? fn->text_xhtml : "", fn->id);
+			strbuf_puts(&sb, "  <aside id=\"fn-");
+			strbuf_xml_escape_cstr(&sb, fn->id);
+			if (ctx->version == EPUB_VERSION_3) {
+				strbuf_puts(&sb, "\" class=\"footnote\" epub:type=\"footnote\">\n");
+			} else {
+				strbuf_puts(&sb, "\" class=\"footnote\">\n");
+			}
+			strbuf_puts(&sb, "    <p><sup>[");
+			strbuf_xml_escape_cstr(&sb, fn->label);
+			strbuf_puts(&sb, "]</sup> ");
+			if (fn->text_xhtml) strbuf_puts(&sb, fn->text_xhtml);
+			strbuf_puts(&sb, " <a href=\"");
+			if (fn->has_ref && fn->ref_ch_idx < ctx->chapter_count && fn->ref_ch_idx != ch_idx) {
+				strbuf_puts(&sb, ctx->chapters[fn->ref_ch_idx].filename);
+			}
+			strbuf_puts(&sb, "#fnref-");
+			strbuf_xml_escape_cstr(&sb, fn->id);
+			if (ctx->version == EPUB_VERSION_3) {
+				strbuf_puts(&sb, "\" class=\"fnback\" role=\"doc-backlink\">↩</a></p>\n");
+			} else {
+				strbuf_puts(&sb, "\" class=\"fnback\">↩</a></p>\n");
+			}
 			strbuf_puts(&sb, "  </aside>\n");
 		}
 		strbuf_puts(&sb, "</div>\n");
@@ -864,7 +1286,11 @@ static char *build_nav_xhtml(const EpubBookContext *ctx)
 
 	strbuf_puts(&sb, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
 	strbuf_puts(&sb, "<!DOCTYPE html>\n");
-	strbuf_printf(&sb, "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"%s\" lang=\"%s\">\n", lang, lang);
+	strbuf_puts(&sb, "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"");
+	strbuf_xml_escape_cstr(&sb, lang);
+	strbuf_puts(&sb, "\" lang=\"");
+	strbuf_xml_escape_cstr(&sb, lang);
+	strbuf_puts(&sb, "\">\n");
 	strbuf_puts(&sb, "<head>\n");
 	strbuf_puts(&sb, "  <meta charset=\"utf-8\" />\n");
 	strbuf_puts(&sb, "  <title>Table of Contents</title>\n");
@@ -884,7 +1310,9 @@ static char *build_nav_xhtml(const EpubBookContext *ctx)
 		if (ch->subhead_count > 0) {
 			strbuf_puts(&sb, "\n        <ol>\n");
 			for (size_t s = 0; s < ch->subhead_count; ++s) {
-				strbuf_printf(&sb, "          <li><a href=\"%s#%s\">", ch->filename, ch->subheads[s].slug);
+				strbuf_printf(&sb, "          <li><a href=\"%s#", ch->filename);
+				strbuf_xml_escape_cstr(&sb, ch->subheads[s].slug);
+				strbuf_puts(&sb, "\">");
 				strbuf_xml_escape(&sb, ch->subheads[s].title, strlen(ch->subheads[s].title));
 				strbuf_puts(&sb, "</a></li>\n");
 			}
@@ -906,9 +1334,13 @@ static char *build_toc_ncx(const EpubBookContext *ctx)
 	const char *lang = ctx->meta.language[0] ? ctx->meta.language : "en";
 
 	strbuf_puts(&sb, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-	strbuf_printf(&sb, "<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\" xml:lang=\"%s\">\n", lang);
+	strbuf_puts(&sb, "<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\" xml:lang=\"");
+	strbuf_xml_escape_cstr(&sb, lang);
+	strbuf_puts(&sb, "\">\n");
 	strbuf_puts(&sb, "  <head>\n");
-	strbuf_printf(&sb, "    <meta name=\"dtb:uid\" content=\"%s\" />\n", ctx->meta.identifier);
+	strbuf_puts(&sb, "    <meta name=\"dtb:uid\" content=\"");
+	strbuf_xml_escape_cstr(&sb, ctx->meta.identifier);
+	strbuf_puts(&sb, "\" />\n");
 	strbuf_puts(&sb, "    <meta name=\"dtb:depth\" content=\"2\" />\n");
 	strbuf_puts(&sb, "    <meta name=\"dtb:totalPageCount\" content=\"0\" />\n");
 	strbuf_puts(&sb, "    <meta name=\"dtb:maxPageNumber\" content=\"0\" />\n");
@@ -940,7 +1372,9 @@ static char *build_toc_ncx(const EpubBookContext *ctx)
 			strbuf_puts(&sb, "        <navLabel><text>");
 			strbuf_xml_escape(&sb, ch->subheads[s].title, strlen(ch->subheads[s].title));
 			strbuf_puts(&sb, "</text></navLabel>\n");
-			strbuf_printf(&sb, "        <content src=\"%s#%s\" />\n", ch->filename, ch->subheads[s].slug);
+			strbuf_printf(&sb, "        <content src=\"%s#", ch->filename);
+			strbuf_xml_escape_cstr(&sb, ch->subheads[s].slug);
+			strbuf_puts(&sb, "\" />\n");
 			strbuf_puts(&sb, "      </navPoint>\n");
 		}
 		strbuf_puts(&sb, "    </navPoint>\n");
@@ -973,11 +1407,17 @@ static char *build_cover_xhtml(const EpubBookContext *ctx, const EpubBundledImag
 	strbuf_puts(&sb, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
 	if (ctx->version == EPUB_VERSION_3) {
 		strbuf_puts(&sb, "<!DOCTYPE html>\n");
-		strbuf_printf(&sb, "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"%s\" lang=\"%s\">\n", lang, lang);
+		strbuf_puts(&sb, "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"");
+		strbuf_xml_escape_cstr(&sb, lang);
+		strbuf_puts(&sb, "\" lang=\"");
+		strbuf_xml_escape_cstr(&sb, lang);
+		strbuf_puts(&sb, "\">\n");
 		strbuf_puts(&sb, "<head>\n  <meta charset=\"utf-8\" />\n");
 	} else {
 		strbuf_puts(&sb, "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.1//EN\" \"http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd\">\n");
-		strbuf_printf(&sb, "<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"%s\">\n", lang);
+		strbuf_puts(&sb, "<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"");
+		strbuf_xml_escape_cstr(&sb, lang);
+		strbuf_puts(&sb, "\">\n");
 		strbuf_puts(&sb, "<head>\n  <meta http-equiv=\"Content-Type\" content=\"application/xhtml+xml; charset=utf-8\" />\n");
 	}
 	strbuf_puts(&sb, "  <title>Cover</title>\n");
@@ -1003,19 +1443,27 @@ static char *build_package_opf(const EpubBookContext *ctx)
 	strbuf_puts(&sb, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
 
 	if (ctx->version == EPUB_VERSION_3) {
-		strbuf_printf(&sb, "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"book-id\" xml:lang=\"%s\">\n", lang);
+		strbuf_puts(&sb, "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"book-id\" xml:lang=\"");
+		strbuf_xml_escape_cstr(&sb, lang);
+		strbuf_puts(&sb, "\">\n");
 		strbuf_puts(&sb, "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n");
-		strbuf_printf(&sb, "    <dc:identifier id=\"book-id\">%s</dc:identifier>\n", ctx->meta.identifier);
+		strbuf_puts(&sb, "    <dc:identifier id=\"book-id\">");
+		strbuf_xml_escape_cstr(&sb, ctx->meta.identifier);
+		strbuf_puts(&sb, "</dc:identifier>\n");
 		strbuf_puts(&sb, "    <dc:title>");
 		strbuf_xml_escape(&sb, ctx->meta.title, strlen(ctx->meta.title));
 		strbuf_puts(&sb, "</dc:title>\n");
-		strbuf_printf(&sb, "    <dc:language>%s</dc:language>\n", lang);
+		strbuf_puts(&sb, "    <dc:language>");
+		strbuf_xml_escape_cstr(&sb, lang);
+		strbuf_puts(&sb, "</dc:language>\n");
 		strbuf_puts(&sb, "    <dc:creator id=\"creator\">");
 		strbuf_xml_escape(&sb, ctx->meta.author, strlen(ctx->meta.author));
 		strbuf_puts(&sb, "</dc:creator>\n");
 		strbuf_puts(&sb, "    <meta refines=\"#creator\" property=\"role\" scheme=\"marc:relators\">aut</meta>\n");
 		if (ctx->meta.date[0]) {
-			strbuf_printf(&sb, "    <dc:date>%s</dc:date>\n", ctx->meta.date);
+			strbuf_puts(&sb, "    <dc:date>");
+			strbuf_xml_escape_cstr(&sb, ctx->meta.date);
+			strbuf_puts(&sb, "</dc:date>\n");
 		}
 
 		/* ISO 8601 UTC timestamp for dcterms:modified */
@@ -1076,16 +1524,22 @@ static char *build_package_opf(const EpubBookContext *ctx)
 		/* EPUB 2 OPF */
 		strbuf_puts(&sb, "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"2.0\" unique-identifier=\"book-id\">\n");
 		strbuf_puts(&sb, "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:opf=\"http://www.idpf.org/2007/opf\">\n");
-		strbuf_printf(&sb, "    <dc:identifier id=\"book-id\" opf:scheme=\"UUID\">%s</dc:identifier>\n", ctx->meta.identifier);
+		strbuf_puts(&sb, "    <dc:identifier id=\"book-id\" opf:scheme=\"UUID\">");
+		strbuf_xml_escape_cstr(&sb, ctx->meta.identifier);
+		strbuf_puts(&sb, "</dc:identifier>\n");
 		strbuf_puts(&sb, "    <dc:title>");
 		strbuf_xml_escape(&sb, ctx->meta.title, strlen(ctx->meta.title));
 		strbuf_puts(&sb, "</dc:title>\n");
-		strbuf_printf(&sb, "    <dc:language>%s</dc:language>\n", lang);
+		strbuf_puts(&sb, "    <dc:language>");
+		strbuf_xml_escape_cstr(&sb, lang);
+		strbuf_puts(&sb, "</dc:language>\n");
 		strbuf_puts(&sb, "    <dc:creator opf:role=\"aut\">");
 		strbuf_xml_escape(&sb, ctx->meta.author, strlen(ctx->meta.author));
 		strbuf_puts(&sb, "</dc:creator>\n");
 		if (ctx->meta.date[0]) {
-			strbuf_printf(&sb, "    <dc:date>%s</dc:date>\n", ctx->meta.date);
+			strbuf_puts(&sb, "    <dc:date>");
+			strbuf_xml_escape_cstr(&sb, ctx->meta.date);
+			strbuf_puts(&sb, "</dc:date>\n");
 		}
 		if (ctx->meta.publisher[0]) {
 			strbuf_puts(&sb, "    <dc:publisher>");
@@ -1271,6 +1725,16 @@ static void free_book_context(EpubBookContext *ctx, char **chapter_htmls,
 			free(ctx->chapters[i].footnotes[f].text_xhtml);
 		}
 	}
+	if (ctx->doc_refs) {
+		for (size_t d = 0; d < ctx->doc_count; ++d) {
+			export_ref_table_free(&ctx->doc_refs[d]);
+		}
+		free(ctx->doc_refs);
+	}
+	free(ctx->doc_start_ch);
+	free(ctx->doc_start_line);
+	free(ctx->heading_targets);
+	free(ctx->fn_locs);
 	free(ctx);
 }
 
@@ -1342,12 +1806,18 @@ bool export_builtin_epub(const ExportDocList *docs, const char *out_path,
 		strftime(ctx->meta.date, sizeof(ctx->meta.date), "%Y-%m-%d", &tm_utc);
 	}
 
-	/* Step 2: Split chapters & process content */
+	/* Step 2: Two-pass chapter planning & XHTML conversion (enables forward links & cross-chapter footnotes) */
 	report_progress(&opts, 2, 6, "Splitting document into chapters");
 
+	if (!prescan_book_layout(ctx, docs, body_start, opts.split_h1)) {
+		set_str(err_msg, err_cap, "Out of memory planning EPUB chapters");
+		free_book_context(ctx, NULL, NULL, NULL, NULL);
+		return false;
+	}
+
+	ctx->active_ch_idx = 0;
 	for (size_t d = 0; d < docs->count; ++d) {
-		size_t s_line = (d == 0) ? body_start : 0;
-		process_doc_lines(ctx, docs, d, s_line, opts.split_h1);
+		process_doc_lines(ctx, docs, d, ctx->doc_start_line[d], opts.split_h1);
 	}
 
 	if (ctx->chapter_count == 0) {
@@ -1477,11 +1947,19 @@ bool export_builtin_epub(const ExportDocList *docs, const char *out_path,
 		}
 		if (!css_path_ok || !zip_add_disk_file(za, "EPUB/stylesheet.css", abs_css)) {
 			const char *def_css = get_default_epub_css();
-			zip_add_memory(za, "EPUB/stylesheet.css", def_css, strlen(def_css), ZIP_CM_DEFLATE);
+			if (!zip_add_memory(za, "EPUB/stylesheet.css", def_css, strlen(def_css), ZIP_CM_DEFLATE)) {
+				set_str(err_msg, err_cap, "Failed to write stylesheet.css entry to zip");
+				zip_discard(za);
+				goto cleanup_fail;
+			}
 		}
 	} else {
 		const char *def_css = get_default_epub_css();
-		zip_add_memory(za, "EPUB/stylesheet.css", def_css, strlen(def_css), ZIP_CM_DEFLATE);
+		if (!zip_add_memory(za, "EPUB/stylesheet.css", def_css, strlen(def_css), ZIP_CM_DEFLATE)) {
+			set_str(err_msg, err_cap, "Failed to write stylesheet.css entry to zip");
+			zip_discard(za);
+			goto cleanup_fail;
+		}
 	}
 
 	/* 7. Cover Page (if cover image bundled) & Chapters */
@@ -1506,12 +1984,17 @@ bool export_builtin_epub(const ExportDocList *docs, const char *out_path,
 	for (size_t i = 0; i < ctx->image_count; ++i) {
 		char img_entry[160];
 		snprintf(img_entry, sizeof(img_entry), "EPUB/%s", ctx->images[i].filename);
-		zip_add_disk_file(za, img_entry, ctx->images[i].disk_path);
+		if (!zip_add_disk_file(za, img_entry, ctx->images[i].disk_path)) {
+			set_str(err_msg, err_cap, "Failed to bundle image entry into EPUB zip");
+			zip_discard(za);
+			goto cleanup_fail;
+		}
 	}
 
 	/* Close and flush archive to disk */
 	if (zip_close(za) < 0) {
 		set_str(err_msg, err_cap, "Failed to finalize and write EPUB zip archive");
+		zip_discard(za);
 		goto cleanup_fail;
 	}
 

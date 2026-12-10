@@ -71,7 +71,7 @@ mkdir -p "$BIN_DIR"
 BIN_DIR_ABS=$(abs_path "$BIN_DIR")
 
 VERSION="${VERSION:-$(awk -F'"' '/#define[[:space:]]+MDE_VERSION_STRING/{print $2; exit}' "$SRCDIR_ABS/src/version.h")}"
-: "${VERSION:=0.2.1}"
+: "${VERSION:=0.2.2}"
 
 resolve_deb_arch() {
     local arch_raw
@@ -375,6 +375,7 @@ install -m 755 "$SCRIPT_DIR/bin/md2epub" "${DESTDIR}${PREFIX}/bin/md2epub"
 install -m 644 "$SCRIPT_DIR/share/man/man1/mde.1" "${DESTDIR}${PREFIX}/share/man/man1/mde.1"
 install -m 644 "$SCRIPT_DIR/share/man/man1/md2epub.1" "${DESTDIR}${PREFIX}/share/man/man1/md2epub.1"
 install -m 644 "$SCRIPT_DIR/share/doc/mde/README.md" "${DESTDIR}${PREFIX}/share/doc/mde/README.md"
+install -m 644 "$SCRIPT_DIR/share/doc/mde/MANUAL.md" "${DESTDIR}${PREFIX}/share/doc/mde/MANUAL.md"
 install -m 644 "$SCRIPT_DIR/share/doc/mde/CHANGELOG.md" "${DESTDIR}${PREFIX}/share/doc/mde/CHANGELOG.md"
 install -m 644 "$SCRIPT_DIR/share/doc/mde/LICENSE.md" "${DESTDIR}${PREFIX}/share/doc/mde/LICENSE.md"
 echo "Installed mde and md2epub into ${DESTDIR}${PREFIX}"
@@ -402,8 +403,8 @@ done
 
 rm -f "${DESTDIR}${PREFIX}/bin/mde" "${DESTDIR}${PREFIX}/bin/md2epub" \
       "${DESTDIR}${PREFIX}/share/man/man1/mde.1" "${DESTDIR}${PREFIX}/share/man/man1/md2epub.1" \
-      "${DESTDIR}${PREFIX}/share/doc/mde/README.md" "${DESTDIR}${PREFIX}/share/doc/mde/CHANGELOG.md" \
-      "${DESTDIR}${PREFIX}/share/doc/mde/LICENSE.md"
+      "${DESTDIR}${PREFIX}/share/doc/mde/README.md" "${DESTDIR}${PREFIX}/share/doc/mde/MANUAL.md" \
+      "${DESTDIR}${PREFIX}/share/doc/mde/CHANGELOG.md" "${DESTDIR}${PREFIX}/share/doc/mde/LICENSE.md"
 rmdir "${DESTDIR}${PREFIX}/share/doc/mde" 2>/dev/null || true
 echo "Uninstalled mde and md2epub from ${DESTDIR}${PREFIX}"
 EOF

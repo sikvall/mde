@@ -1,5 +1,5 @@
 Name:           mde
-Version:        0.2.1
+Version:        0.2.2
 Release:        1%{?dist}
 Summary:        Full-screen text-mode Markdown editor with native EPUB exporter
 
@@ -36,13 +36,16 @@ rm -rf %{buildroot}%{_datadir}/doc/%{name} %{buildroot}%{_datadir}/doc/packages/
 
 %files
 %license LICENSE.md
-%doc README.md CHANGELOG.md
+%doc README.md MANUAL.md CHANGELOG.md
 %{_bindir}/mde
 %{_bindir}/md2epub
 %{_mandir}/man1/mde.1*
 %{_mandir}/man1/md2epub.1*
 
 %changelog
+* Thu Dec 10 2026 Täpp Anders Sikvall <anders@sikvall.se> - 0.2.2-1
+- Release 0.2.2: data safety, EPUB/export, TUI/soft-wrap/tab, parser/renderer, and packaging hardening
+
 * Sun Dec 06 2026 Täpp Anders Sikvall <anders@sikvall.se> - 0.2.1-1
 - Release 0.2.1 patch version bump
 

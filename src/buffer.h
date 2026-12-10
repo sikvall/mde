@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -76,6 +77,15 @@ bool buffer_load(Buffer *buf, const char *file_path);
  * @return true on success, false on write error.
  */
 bool buffer_save(Buffer *buf, const char *file_path);
+
+/**
+ * @brief Write all lines of buf to an open stream preserving CRLF/LF and trailing lines.
+ *
+ * @param buf Pointer to Buffer structure.
+ * @param f Open writable FILE stream.
+ * @return true on success, false on write error.
+ */
+bool buffer_write_stream(const Buffer *buf, FILE *f);
 
 /**
  * @brief Access line content by 0-indexed row number.

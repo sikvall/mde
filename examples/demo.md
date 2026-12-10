@@ -149,8 +149,12 @@ int main(void) {
 | **`F1` / `Ctrl+G`** | Open two-tab interactive Help & Reference overlay |
 | **`F2` / `Alt+P`** | Cycle View Modes (**Split** → **In-Place** → **Preview**) |
 | **`F3` / `Alt+W`** | Repeat search forward (`Alt+Q` repeats backward) |
-| **`F4` / `Alt+L`** | Set automatic line break column width (`20`–`255` or `off`) |
+| **`F4` / `Alt+L`** | Cycle line wrap mode (**Hard** → **Off** → **Soft**; configure column via `Alt+.`) |
+| **`Alt+.`** | Open Settings & Preferences modal (wrap col, tab size, backup, search) |
 | **`F5` / `Alt+X`** | Open Export Menu (**HTML5**, **XML**, **EPUB**, **LaTeX**, **Man**) |
+| **`Alt+I`** | Open Document & EPUB Metadata editor (YAML front matter) |
+| **`Alt+N`** | Insert numbered Table of Contents (`H1`–`H3`) at cursor |
+| **`Alt+#` / `Alt+0-5`** | Cycle or toggle ATX heading levels (`H1`–`H6`) |
 | **`F6` / `Alt+H`** | Insert relative hypertext link via modal file picker |
 | **`F7` / `Alt+O`** | Follow link or `#heading` anchor under cursor |
 | **`F8` / `Alt+-`** | Navigate back to previously visited linked file |

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.2 - 2026-12-10
+- Hardened buffer memory safety, atomic backups and autosaves, async-signal-safe shutdown, undo grouping, configuration validation, and CLI option parsing.
+- Fixed trailing empty line and CRLF line-ending preservation across saves and autosaves.
+- Fixed EPUB forward cross-chapter links, cross-chapter footnotes, XML escaping, EPUB 2 compliance, image deduplication, and archive error handling.
+- Improved HTML, XML, LaTeX, and Man exports with YAML front-matter stripping, reference-link resolution, heading anchors, LaTeX escaping/tables/footnotes, and `md2epub` UTF-8 locale initialization.
+- Fixed soft-wrap viewport scrolling and cursor positioning, tab-width alignment across editor rendering and column ruler, wide-character horizontal scrolling, modal dialog layouts and resize handling, bottom prompt editing, search UTF-8/regex edge cases, and large-file preview re-rendering.
+- Improved Markdown parsing, preview rendering, and structured editing (code fences, intraword underscores, balanced URL parentheses, nested lists, escaped table pipes, multi-line format wrapping, YAML escaping, and TOC/slug handling).
+- Expanded the automated test suite with unit, CLI, EPUB, and PTY checks, and updated the build, packaging scripts, and documentation.
+
 ## 0.2.1 - 2026-12-06
 - Added `Alt+N` in-editor Markdown Table of Contents generator inserting a multi-level numbered list (`#`, `##`, `###`) with clickable `#slug` links at the cursor.
 - Added a pedagogic, interactive `MANUAL.md` user manual showcasing all editor features and keybindings (installed to `$(docdir)`).
@@ -18,12 +27,12 @@
 - Added a cross-platform prerequisite installer for major Linux distributions and macOS.
 - Upgraded the build system to GNU-style `./configure` and `make` with standard installation paths and out-of-tree build support.
 - Added multi-distribution Linux packaging support for Debian, Ubuntu, RHEL/Fedora/openSUSE, Arch, Alpine, Void, Gentoo, Nix, Snap, and portable release tarballs.
-- Enabled strict C11 compile-time warnings across the codebase.
+- Enabled strict C11 compile-time warnings, sanitizer build support, and string-safety hardening across the codebase.
 - Hardened string, buffer, UTF-8, path, and exporter bounds handling to prevent potential buffer overruns and over-reads.
 
 ## 0.1.2 - 2026-11-22
 - Added a native EPUB 2/3 e-book publishing engine with chapter splitting, multi-file book bundling, local image embedding, and table of contents generation without requiring Pandoc.
-- Added the standalone `md2epub` command-line converter, manual page, and multi-chapter book showcase.
+- Added the standalone `md2epub` command-line converter, manual page, multi-chapter book showcase, and pandoc-free export verification script.
 - Added an interactive Document Metadata editor with cover image selection and YAML front-matter synchronization.
 - Added three-mode line wrapping (Soft by default, Hard, and Off) plus context-sensitive paragraph reflow and unflow.
 - Defaulted HTML, XML, LaTeX, and EPUB exports to the built-in C11 converters while keeping Pandoc as an optional backend.
@@ -33,7 +42,7 @@
 - Added document statistics, bracket/delimiter matching, dual-pane mouse navigation, and a synchronized preview cursor indicator.
 - Added persistent configuration, a toggleable shortcut bar, CRLF line-ending preservation, and Emacs-style backup and recovery files.
 - Improved performance and readability on large files with viewport-scoped rendering and responsive preview soft-wrapping.
-- Added MIT licensing and project documentation.
+- Added MIT licensing, modularized core subsystems, and added Doxygen and project documentation.
 
 ## 0.1.0 - 2026-11-21
 - Initial release with dual-pane split preview, in-place rich syntax styling, and fullscreen reader mode.

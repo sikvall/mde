@@ -128,9 +128,23 @@ bool ui_export_menu(Editor *ed)
 		/* Row 3: Divider */
 		draw_box_hrule(win, 3, win_w);
 
-		/* Rows 4..7: Format list */
-		for (int i = 0; i < EXPORT_FORMAT_COUNT && 4 + i < win_h - 4; ++i) {
-			int y = 4 + i;
+		/* Divider & footer coordinates */
+		int path_sep_y = win_h - 5;
+		int path_y = win_h - 4;
+		int err_y = win_h - 3;
+		int foot_sep_y = win_h - 2;
+
+		/* Rows 4..(path_sep_y - 1): Format list (scrolls cleanly on small heights like win_h == 13) */
+		int list_rows = path_sep_y - 4;
+		if (list_rows < 1) list_rows = 1;
+		int list_top = 0;
+		if ((int)selected_fmt >= list_rows) {
+			list_top = (int)selected_fmt - list_rows + 1;
+		}
+		for (int row_i = 0; row_i < list_rows && list_top + row_i < EXPORT_FORMAT_COUNT; ++row_i) {
+			int i = list_top + row_i;
+			int y = 4 + row_i;
+			if (y >= path_sep_y) break;
 			bool is_sel = ((int)selected_fmt == i);
 			bool list_active = (focus == EXP_FOCUS_LIST);
 
@@ -170,13 +184,7 @@ bool ui_export_menu(Editor *ed)
 			}
 		}
 
-		/* Divider above output path */
-		int path_sep_y = win_h - 5;
-		int path_y = win_h - 4;
-		int err_y = win_h - 3;
-		int foot_sep_y = win_h - 2;
-
-		if (path_sep_y > 7) {
+		if (path_sep_y > 4) {
 			draw_box_hrule(win, path_sep_y, win_w);
 		}
 

@@ -11,13 +11,14 @@ if [ ! -f Makefile ]; then
 fi
 make -s check >/dev/null
 
-# Create an isolated bin directory without pandoc
-ISOLATED_DIR="/tmp/mde_verify_no_pandoc_bin"
-rm -rf "$ISOLATED_DIR"
+# Create an isolated temporary workspace and bin directory without pandoc
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/mde_verify_no_pandoc.XXXXXX")"
+trap 'rm -rf "$WORK_DIR"' EXIT
+ISOLATED_DIR="$WORK_DIR/bin"
 mkdir -p "$ISOLATED_DIR"
 
 # Link standard utilities but strictly exclude pandoc
-for cmd in cc gcc ld as ar make sh bash rm cat mkdir sed grep unzip diff head ls wc awk; do
+for cmd in cc gcc ld as ar make sh bash rm cat mkdir sed grep unzip diff head ls wc awk python3; do
     cmd_path=$(type -P "$cmd" || true)
     if [ -n "$cmd_path" ]; then
         ln -sf "$cmd_path" "$ISOLATED_DIR/"
@@ -39,8 +40,7 @@ echo "--- 1. Running Comprehensive Unit Test Suite (C11) ---"
 
 echo ""
 echo "--- 2. Testing Standalone md2epub CLI without pandoc ---"
-OUT_EPUB="/tmp/mde_demo_no_pandoc.epub"
-rm -f "$OUT_EPUB"
+OUT_EPUB="$WORK_DIR/demo_no_pandoc.epub"
 ./bin/md2epub examples/demo.md "$OUT_EPUB"
 if [ ! -f "$OUT_EPUB" ]; then
     echo "ERROR: $OUT_EPUB was not generated!" >&2
@@ -54,16 +54,18 @@ unzip -t "$OUT_EPUB"
 
 echo ""
 echo "--- 4. Checking First Zip Entry is Uncompressed mimetype ---"
-FIRST_ENTRY=$(unzip -v "$OUT_EPUB" | awk 'NR==4 {print $1, $2, $8}')
-echo "First entry: $FIRST_ENTRY"
-if [[ "$FIRST_ENTRY" != *"20 Stored mimetype"* ]]; then
-    echo "ERROR: First entry is not 20 bytes Stored mimetype!" >&2
-    exit 1
-fi
+python3 - "$OUT_EPUB" <<'PYEOF'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "r") as zf:
+    infos = zf.infolist()
+    if not infos:
+        sys.exit("ERROR: EPUB archive is empty")
+    first = infos[0]
+    print(f"First entry: {first.filename} ({first.file_size} bytes, compress_type={first.compress_type})")
+    if first.filename != "mimetype" or first.compress_type != zipfile.ZIP_STORED or first.file_size != 20:
+        sys.exit("ERROR: First entry is not 20-byte Stored mimetype!")
+PYEOF
 echo "[OK] OCF mimetype compliance confirmed (20 bytes, Stored at offset 0)."
-
-rm -f "$OUT_EPUB"
-rm -rf "$ISOLATED_DIR"
 
 echo ""
 echo "=========================================================="

@@ -506,21 +506,7 @@ ssize_t find_linked_doc_index(const ExportDocList *list, size_t from_idx,
 /** @brief Convert heading text into a lowercase hyphenated URL anchor slug. */
 void slugify_heading(const char *text, size_t len, char *out_slug, size_t cap)
 {
-	if (!out_slug || cap == 0) return;
-	size_t pos = 0;
-	bool prev_dash = true;
-	for (size_t i = 0; i < len && pos + 1 < cap; ++i) {
-		unsigned char c = (unsigned char)text[i];
-		if (isalnum(c)) {
-			out_slug[pos++] = (char)tolower(c);
-			prev_dash = false;
-		} else if ((c == ' ' || c == '-' || c == '_') && !prev_dash) {
-			out_slug[pos++] = '-';
-			prev_dash = true;
-		}
-	}
-	while (pos > 0 && out_slug[pos - 1] == '-') pos--;
-	out_slug[pos] = '\0';
+	md_slugify_heading(text, len, out_slug, cap);
 }
 
 /** @brief Count distinct local Markdown files recursively linked from buf. */
@@ -851,15 +837,17 @@ bool is_skipped_export_marker(MdTokenType type)
  *
  * Advances past the closing ')' span and returns the next span index to process.
  */
-size_t extract_link_or_image_span(const char *raw, const MdParsedLine *pl,
-								  size_t start_idx, size_t end_idx,
-								  const char **out_label, size_t *out_label_len,
-								  const char **out_url, size_t *out_url_len)
+size_t extract_link_or_image_span_ex(const char *raw, const MdParsedLine *pl,
+									 size_t start_idx, size_t end_idx,
+									 const char **out_label, size_t *out_label_len,
+									 const char **out_url, size_t *out_url_len,
+									 bool *out_is_ref)
 {
 	*out_label = "";
 	*out_label_len = 0;
 	*out_url = "";
 	*out_url_len = 0;
+	if (out_is_ref) *out_is_ref = false;
 
 	size_t k = start_idx + 1;
 	while (k < end_idx &&
@@ -873,12 +861,144 @@ size_t extract_link_or_image_span(const char *raw, const MdParsedLine *pl,
 		} else if (pl->spans[k].type == MD_LINK_URL) {
 			*out_url = raw + pl->spans[k].start;
 			*out_url_len = pl->spans[k].end - pl->spans[k].start;
+		} else if (pl->spans[k].type == MD_LINK_URL_PAREN && raw[pl->spans[k].start] == '[' && out_is_ref) {
+			*out_is_ref = true;
 		}
 		bool done = (pl->spans[k].type == MD_LINK_URL_PAREN && (raw[pl->spans[k].start] == ')' || raw[pl->spans[k].start] == ']'));
 		k++;
 		if (done) break;
 	}
 	return k;
+}
+
+size_t extract_link_or_image_span(const char *raw, const MdParsedLine *pl,
+								  size_t start_idx, size_t end_idx,
+								  const char **out_label, size_t *out_label_len,
+								  const char **out_url, size_t *out_url_len)
+{
+	return extract_link_or_image_span_ex(raw, pl, start_idx, end_idx,
+										  out_label, out_label_len, out_url, out_url_len, NULL);
+}
+
+void export_ref_table_init(ExportRefTable *tab)
+{
+	if (!tab) return;
+	tab->items = NULL;
+	tab->count = 0;
+	tab->cap = 0;
+}
+
+void export_ref_table_free(ExportRefTable *tab)
+{
+	if (!tab) return;
+	for (size_t i = 0; i < tab->count; ++i) {
+		free(tab->items[i].label);
+		free(tab->items[i].url);
+	}
+	free(tab->items);
+	tab->items = NULL;
+	tab->count = 0;
+	tab->cap = 0;
+}
+
+static bool export_ref_table_add(ExportRefTable *tab, const char *label, size_t label_len,
+								 const char *url_raw, size_t url_len)
+{
+	if (!tab || !label || label_len == 0 || !url_raw || url_len == 0) return false;
+	while (url_len > 0 && isspace((unsigned char)*url_raw)) {
+		url_raw++;
+		url_len--;
+	}
+	while (url_len > 0 && isspace((unsigned char)url_raw[url_len - 1])) {
+		url_len--;
+	}
+	if (url_len == 0) return false;
+
+	if (url_raw[0] == '<') {
+		const char *gt = (const char *)memchr(url_raw + 1, '>', url_len - 1);
+		if (gt) {
+			url_raw++;
+			url_len = (size_t)(gt - url_raw);
+		}
+	} else {
+		/* Stop before optional quoted title after whitespace */
+		size_t u = 0;
+		while (u < url_len && !isspace((unsigned char)url_raw[u])) u++;
+		url_len = u;
+	}
+	if (url_len == 0) return false;
+
+	/* First definition wins per CommonMark */
+	if (export_ref_table_lookup(tab, label, label_len) != NULL) return true;
+
+	if (tab->count >= tab->cap) {
+		size_t new_cap = tab->cap == 0 ? 8 : tab->cap * 2;
+		ExportRefEntry *ni = (ExportRefEntry *)realloc(tab->items, new_cap * sizeof(ExportRefEntry));
+		if (!ni) return false;
+		tab->items = ni;
+		tab->cap = new_cap;
+	}
+
+	char *lcopy = (char *)malloc(label_len + 1);
+	char *ucopy = (char *)malloc(url_len + 1);
+	if (!lcopy || !ucopy) {
+		free(lcopy);
+		free(ucopy);
+		return false;
+	}
+	memcpy(lcopy, label, label_len);
+	lcopy[label_len] = '\0';
+	memcpy(ucopy, url_raw, url_len);
+	ucopy[url_len] = '\0';
+
+	tab->items[tab->count].label = lcopy;
+	tab->items[tab->count].url = ucopy;
+	tab->count++;
+	return true;
+}
+
+void export_ref_table_collect(ExportRefTable *tab, const Buffer *buf, size_t start_line)
+{
+	export_ref_table_init(tab);
+	if (!buf) return;
+
+	bool in_code = false;
+	char lang[32] = {0};
+	size_t nlines = buffer_line_count(buf);
+
+	for (size_t r = start_line; r < nlines; ++r) {
+		const char *raw = buffer_line(buf, r);
+		size_t len = buffer_line_len(buf, r);
+		MdParsedLine pl;
+		md_parse_line(raw, len, &in_code, lang, sizeof(lang), &pl);
+		if (!pl.is_code_block && pl.is_link_ref_def) {
+			const char *lbl = NULL, *url = NULL;
+			size_t lbl_len = 0, url_len = 0;
+			for (size_t s = 0; s < pl.span_count; ++s) {
+				if (pl.spans[s].type == MD_LINK_TEXT && !lbl) {
+					lbl = raw + pl.spans[s].start;
+					lbl_len = pl.spans[s].end - pl.spans[s].start;
+				} else if (pl.spans[s].type == MD_LINK_URL && !url) {
+					url = raw + pl.spans[s].start;
+					url_len = pl.spans[s].end - pl.spans[s].start;
+				}
+			}
+			export_ref_table_add(tab, lbl, lbl_len, url, url_len);
+		}
+		md_parsed_line_free(&pl);
+	}
+}
+
+const char *export_ref_table_lookup(const ExportRefTable *tab, const char *label, size_t label_len)
+{
+	if (!tab || !label || label_len == 0) return NULL;
+	for (size_t i = 0; i < tab->count; ++i) {
+		if (strlen(tab->items[i].label) == label_len &&
+			strncasecmp(tab->items[i].label, label, label_len) == 0) {
+			return tab->items[i].url;
+		}
+	}
+	return NULL;
 }
 
 /**
@@ -917,7 +1037,7 @@ bool is_table_sep_row(const char *line, size_t len)
 	return has_dash && has_pipe;
 }
 
-/** @brief Count pipe-delimited columns in a Markdown table row. */
+/** @brief Count pipe-delimited columns in a Markdown table row, ignoring escaped `\\|`. */
 size_t count_table_cols(const char *line, size_t len)
 {
 	size_t i = 0;
@@ -925,13 +1045,65 @@ size_t count_table_cols(const char *line, size_t len)
 	if (i < len && line[i] == '|') i++;
 	size_t end = len;
 	while (end > i && isspace((unsigned char)line[end - 1])) end--;
-	if (end > i && line[end - 1] == '|') end--;
+	if (end > i && line[end - 1] == '|') {
+		size_t bs = 0;
+		size_t p = end - 1;
+		while (p > i && line[p - 1] == '\\') {
+			bs++;
+			p--;
+		}
+		if ((bs % 2) == 0) end--;
+	}
 
 	size_t cols = 1;
 	for (; i < end; ++i) {
-		if (line[i] == '|') cols++;
+		if (line[i] == '|') {
+			size_t bs = 0;
+			size_t p = i;
+			while (p > 0 && line[p - 1] == '\\') {
+				bs++;
+				p--;
+			}
+			if ((bs % 2) == 0) cols++;
+		}
 	}
 	return cols;
+}
+
+/** @brief Parse column alignments from a Markdown separator row (`:---`, `:---:`, `---:`). */
+size_t parse_table_col_aligns(const char *line, size_t len, TableAlign *out_aligns, size_t cap)
+{
+	if (!line || !out_aligns || cap == 0) return 0;
+	size_t i = 0;
+	while (i < len && isspace((unsigned char)line[i])) i++;
+	if (i < len && line[i] == '|') i++;
+	size_t end = len;
+	while (end > i && isspace((unsigned char)line[end - 1])) end--;
+	if (end > i && line[end - 1] == '|') end--;
+
+	size_t col = 0;
+	while (i <= end && col < cap) {
+		size_t cell_start = i;
+		while (i < end && line[i] != '|') i++;
+		size_t cell_end = i;
+
+		while (cell_start < cell_end && isspace((unsigned char)line[cell_start])) cell_start++;
+		while (cell_end > cell_start && isspace((unsigned char)line[cell_end - 1])) cell_end--;
+
+		bool left_colon = (cell_start < cell_end && line[cell_start] == ':');
+		bool right_colon = (cell_end > cell_start && line[cell_end - 1] == ':');
+		if (left_colon && right_colon && (cell_end - cell_start >= 2)) {
+			out_aligns[col] = ALIGN_CENTER;
+		} else if (right_colon) {
+			out_aligns[col] = ALIGN_RIGHT;
+		} else {
+			out_aligns[col] = ALIGN_LEFT;
+		}
+		col++;
+		if (i < end && line[i] == '|') i++;
+		else break;
+	}
+	return col;
 }
 
 /** @brief Return true if a list line starts with an ordered numeric bullet (e.g. `1.`). */

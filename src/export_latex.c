@@ -28,10 +28,64 @@ static void latex_escape(FILE *f, const char *s, size_t len)
 	}
 }
 
+/** @brief Write a URL safely inside `\url{...}` or `\href{...}{...}` without breaking LaTeX syntax. */
+static void latex_url_escape(FILE *f, const char *s, size_t len)
+{
+	for (size_t i = 0; i < len; ++i) {
+		switch (s[i]) {
+		case '\\': fputs("\\\\", f); break;
+		case '{':  fputs("\\{", f);  break;
+		case '}':  fputs("\\}", f);  break;
+		case '%':  fputs("\\%", f);  break;
+		case '#':  fputs("\\#", f);  break;
+		default:   fputc(s[i], f);   break;
+		}
+	}
+}
+
+typedef struct {
+	char **labels;
+	size_t count;
+	size_t cap;
+} LatexFootnoteMap;
+
+static void latex_fn_map_free(LatexFootnoteMap *map)
+{
+	for (size_t i = 0; i < map->count; ++i) free(map->labels[i]);
+	free(map->labels);
+	map->labels = NULL;
+	map->count = 0;
+	map->cap = 0;
+}
+
+static size_t latex_fn_map_get(LatexFootnoteMap *map, const char *label, size_t len)
+{
+	if (!map || !label || len == 0) return 1;
+	for (size_t i = 0; i < map->count; ++i) {
+		if (strlen(map->labels[i]) == len && memcmp(map->labels[i], label, len) == 0) {
+			return i + 1;
+		}
+	}
+	if (map->count >= map->cap) {
+		size_t new_cap = map->cap == 0 ? 16 : map->cap * 2;
+		char **nl = (char **)realloc(map->labels, new_cap * sizeof(char *));
+		if (!nl) return map->count + 1;
+		map->labels = nl;
+		map->cap = new_cap;
+	}
+	char *copy = (char *)malloc(len + 1);
+	if (!copy) return map->count + 1;
+	memcpy(copy, label, len);
+	copy[len] = '\0';
+	map->labels[map->count++] = copy;
+	return map->count;
+}
+
 /** @brief Emit inline Markdown spans as LaTeX commands, converting internal links to `\hyperlink`. */
 static void latex_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 							  size_t start_idx, size_t end_idx,
-							  const ExportDocList *docs, size_t doc_idx)
+							  const ExportDocList *docs, size_t doc_idx,
+							  const ExportRefTable *refs, LatexFootnoteMap *fn_map)
 {
 	size_t s = start_idx;
 	while (s < end_idx) {
@@ -45,9 +99,8 @@ static void latex_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 		if (sp.type == MD_FOOTNOTE_REF) {
 			const char *fn = raw + sp.start + 2;
 			size_t fn_len = (sp.end > sp.start + 3) ? (sp.end - sp.start - 3) : 0;
-			fputs("\\footnotemark[", f);
-			fwrite(fn, 1, fn_len, f);
-			fputs("]", f);
+			size_t fn_num = latex_fn_map_get(fn_map, fn, fn_len);
+			fprintf(f, "\\footnotemark[%zu]", fn_num);
 			s++;
 			continue;
 		}
@@ -56,7 +109,7 @@ static void latex_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 			const char *url = raw + sp.start;
 			size_t ulen = sp.end - sp.start;
 			fputs("\\url{", f);
-			fwrite(url, 1, ulen, f);
+			latex_url_escape(f, url, ulen);
 			fputs("}", f);
 			s++;
 			continue;
@@ -64,7 +117,14 @@ static void latex_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 		if (sp.type == MD_IMAGE_MARKER) {
 			const char *alt, *url;
 			size_t alt_len, url_len;
-			s = extract_link_or_image_span(raw, pl, s, end_idx, &alt, &alt_len, &url, &url_len);
+			bool is_ref = false;
+			s = extract_link_or_image_span_ex(raw, pl, s, end_idx, &alt, &alt_len, &url, &url_len, &is_ref);
+			if (is_ref && refs) {
+				const char *key = (url_len > 0) ? url : alt;
+				size_t key_len = (url_len > 0) ? url_len : alt_len;
+				const char *resolved = export_ref_table_lookup(refs, key, key_len);
+				if (resolved) { url = resolved; url_len = strlen(resolved); }
+			}
 			fputs("\\texttt{[Image: ", f);
 			latex_escape(f, alt, alt_len);
 			fputs(" (", f);
@@ -76,7 +136,14 @@ static void latex_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 		if (sp.type == MD_LINK_BRACKET && raw[sp.start] == '[') {
 			const char *ltext, *url;
 			size_t ltext_len, url_len;
-			s = extract_link_or_image_span(raw, pl, s, end_idx, &ltext, &ltext_len, &url, &url_len);
+			bool is_ref = false;
+			s = extract_link_or_image_span_ex(raw, pl, s, end_idx, &ltext, &ltext_len, &url, &url_len, &is_ref);
+			if (is_ref && refs) {
+				const char *key = (url_len > 0) ? url : ltext;
+				size_t key_len = (url_len > 0) ? url_len : ltext_len;
+				const char *resolved = export_ref_table_lookup(refs, key, key_len);
+				if (resolved) { url = resolved; url_len = strlen(resolved); }
+			}
 
 			char frag[128] = {0};
 			ssize_t target_idx = find_linked_doc_index(docs, doc_idx, url, url_len, frag, sizeof(frag));
@@ -86,7 +153,7 @@ static void latex_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 				fputs("}", f);
 			} else {
 				fputs("\\href{", f);
-				fwrite(url, 1, url_len, f);
+				latex_url_escape(f, url, url_len);
 				fputs("}{", f);
 				latex_escape(f, ltext, ltext_len);
 				fputs("}", f);
@@ -141,9 +208,17 @@ static void latex_close_block(FILE *f, LatexBlockState *blk)
 }
 
 /** @brief Render a single document node's body lines inside a unified LaTeX document. */
-static void export_builtin_latex_body(FILE *f, const ExportDocList *docs, size_t doc_idx)
+static void export_builtin_latex_body(FILE *f, const ExportDocList *docs, size_t doc_idx,
+									  LatexFootnoteMap *fn_map)
 {
 	const Buffer *buf = docs->nodes[doc_idx].buf;
+	EpubMetadata fm_meta;
+	memset(&fm_meta, 0, sizeof(fm_meta));
+	size_t body_start = 0;
+	(void)epub_parse_front_matter(buf, &fm_meta, &body_start);
+
+	ExportRefTable refs;
+	export_ref_table_collect(&refs, buf, body_start);
 
 	LatexBlockState blk = LATEX_BLK_NONE;
 	bool in_code = false;
@@ -151,7 +226,7 @@ static void export_builtin_latex_body(FILE *f, const ExportDocList *docs, size_t
 	char lang[32] = {0};
 
 	size_t nlines = buffer_line_count(buf);
-	for (size_t r = 0; r < nlines; ++r) {
+	for (size_t r = body_start; r < nlines; ++r) {
 		const char *raw = buffer_line(buf, r);
 		size_t len = buffer_line_len(buf, r);
 		bool was_in_code = in_code;
@@ -179,8 +254,8 @@ static void export_builtin_latex_body(FILE *f, const ExportDocList *docs, size_t
 			continue;
 		}
 
-		if (len == 0) {
-			latex_close_block(f, &blk);
+		if (len == 0 || pl.is_link_ref_def) {
+			if (len == 0) latex_close_block(f, &blk);
 			md_parsed_line_free(&pl);
 			continue;
 		}
@@ -194,7 +269,7 @@ static void export_builtin_latex_body(FILE *f, const ExportDocList *docs, size_t
 			else if (pl.header_level >= 5) cmd = "\\subparagraph";
 
 			fprintf(f, "%s{", cmd);
-			latex_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx);
+			latex_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs, fn_map);
 			fputs("}\n\n", f);
 		} else if (pl.is_hrule) {
 			latex_close_block(f, &blk);
@@ -206,8 +281,9 @@ static void export_builtin_latex_body(FILE *f, const ExportDocList *docs, size_t
 			if (pl.span_count > 0) {
 				extract_footnote_def_id(raw, &pl.spans[0], &raw_fn, &id_len);
 			}
-			fprintf(f, "\\footnotetext[%.*s]{", (int)id_len, raw_fn);
-			latex_write_spans(f, raw, &pl, 1, pl.span_count, docs, doc_idx);
+			size_t fn_num = latex_fn_map_get(fn_map, raw_fn, id_len);
+			fprintf(f, "\\footnotetext[%zu]{", fn_num);
+			latex_write_spans(f, raw, &pl, 1, pl.span_count, docs, doc_idx, &refs, fn_map);
 			fputs("}\n\n", f);
 		} else if (pl.is_blockquote) {
 			if (blk != LATEX_BLK_QUOTE) {
@@ -215,7 +291,7 @@ static void export_builtin_latex_body(FILE *f, const ExportDocList *docs, size_t
 				fputs("\\begin{quote}\n", f);
 				blk = LATEX_BLK_QUOTE;
 			}
-			latex_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx);
+			latex_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs, fn_map);
 			fputs("\n", f);
 		} else if (pl.is_list_item) {
 			LatexBlockState want = (!pl.is_task && is_ordered_bullet(raw, len))
@@ -230,7 +306,7 @@ static void export_builtin_latex_body(FILE *f, const ExportDocList *docs, size_t
 			} else {
 				fputs("  \\item ", f);
 			}
-			latex_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx);
+			latex_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs, fn_map);
 			fputc('\n', f);
 		} else if (pl.is_table_row) {
 			if (is_table_sep_row(raw, len)) {
@@ -241,8 +317,22 @@ static void export_builtin_latex_body(FILE *f, const ExportDocList *docs, size_t
 			if (blk != LATEX_BLK_TABLE) {
 				latex_close_block(f, &blk);
 				size_t ncols = count_table_cols(raw, len);
+				TableAlign aligns[64];
+				for (size_t c = 0; c < 64; ++c) aligns[c] = ALIGN_LEFT;
+				if (r + 1 < nlines &&
+					is_table_sep_row(buffer_line(buf, r + 1), buffer_line_len(buf, r + 1))) {
+					(void)parse_table_col_aligns(buffer_line(buf, r + 1), buffer_line_len(buf, r + 1),
+												 aligns, 64);
+				}
 				fputs("\\begin{tabular}{|", f);
-				for (size_t c = 0; c < ncols; ++c) fputs("l|", f);
+				for (size_t c = 0; c < ncols; ++c) {
+					char ac = 'l';
+					if (c < 64) {
+						if (aligns[c] == ALIGN_CENTER) ac = 'c';
+						else if (aligns[c] == ALIGN_RIGHT) ac = 'r';
+					}
+					fprintf(f, "%c|", ac);
+				}
 				fputs("}\n\\hline\n", f);
 				blk = LATEX_BLK_TABLE;
 			}
@@ -254,7 +344,7 @@ static void export_builtin_latex_body(FILE *f, const ExportDocList *docs, size_t
 				while (cell_end < pl.span_count && pl.spans[cell_end].type != MD_TABLE_BORDER) cell_end++;
 				if (!first_cell) fputs(" & ", f);
 				first_cell = false;
-				latex_write_spans(f, raw, &pl, s, cell_end, docs, doc_idx);
+				latex_write_spans(f, raw, &pl, s, cell_end, docs, doc_idx, &refs, fn_map);
 				s = cell_end;
 			}
 			fputs(" \\\\\n", f);
@@ -265,7 +355,7 @@ static void export_builtin_latex_body(FILE *f, const ExportDocList *docs, size_t
 			} else {
 				fputc(' ', f);
 			}
-			latex_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx);
+			latex_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs, fn_map);
 		}
 
 		md_parsed_line_free(&pl);
@@ -273,6 +363,7 @@ static void export_builtin_latex_body(FILE *f, const ExportDocList *docs, size_t
 
 	if (code_open) fputs("\\end{verbatim}\n\n", f);
 	latex_close_block(f, &blk);
+	export_ref_table_free(&refs);
 }
 
 /** @brief Export all collected document nodes into one unified standalone LaTeX document. */
@@ -285,6 +376,12 @@ bool export_builtin_latex(const ExportDocList *docs, const char *out_path,
 		return false;
 	}
 
+	EpubMetadata root_meta;
+	memset(&root_meta, 0, sizeof(root_meta));
+	size_t dummy_start = 0;
+	bool has_fm = epub_parse_front_matter(docs->nodes[0].buf, &root_meta, &dummy_start);
+	const char *doc_title = root_meta.title[0] ? root_meta.title : docs->nodes[0].title;
+
 	fputs("\\documentclass[a4paper,11pt]{article}\n", f);
 	fputs("\\usepackage[utf8]{inputenc}\n", f);
 	fputs("\\usepackage[T1]{fontenc}\n", f);
@@ -292,8 +389,23 @@ bool export_builtin_latex(const ExportDocList *docs, const char *out_path,
 	fputs("\\usepackage[normalem]{ulem}\n", f);
 	fputs("\\usepackage{amssymb}\n", f);
 	fputs("\\title{", f);
-	latex_escape(f, docs->nodes[0].title, strlen(docs->nodes[0].title));
-	fputs("}\n\\date{}\n\n\\begin{document}\n", f);
+	latex_escape(f, doc_title, strlen(doc_title));
+	fputs("}\n", f);
+	if (root_meta.author[0]) {
+		fputs("\\author{", f);
+		latex_escape(f, root_meta.author, strlen(root_meta.author));
+		fputs("}\n", f);
+	}
+	fputs("\\date{", f);
+	if (root_meta.date[0]) {
+		latex_escape(f, root_meta.date, strlen(root_meta.date));
+	}
+	fputs("}\n\n\\begin{document}\n", f);
+	if (has_fm || docs->nodes[0].title[0]) {
+		fputs("\\maketitle\n\n", f);
+	}
+
+	LatexFootnoteMap fn_map = { NULL, 0, 0 };
 
 	/* Emit root and all linked documents inside ONE unified LaTeX document */
 	for (size_t i = 0; i < docs->count; ++i) {
@@ -303,10 +415,16 @@ bool export_builtin_latex(const ExportDocList *docs, const char *out_path,
 			}
 			fprintf(f, "\\hypertarget{%s}{}\n", docs->nodes[i].anchor_id);
 		}
-		export_builtin_latex_body(f, docs, i);
+		export_builtin_latex_body(f, docs, i, &fn_map);
 	}
 
+	latex_fn_map_free(&fn_map);
+
 	fputs("\\end{document}\n", f);
-	fclose(f);
-	return true;
+	bool ok = (ferror(f) == 0);
+	if (fclose(f) != 0) ok = false;
+	if (!ok) {
+		set_str(err_msg, err_cap, "I/O error while writing LaTeX file");
+	}
+	return ok;
 }

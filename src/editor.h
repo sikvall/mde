@@ -82,9 +82,11 @@ typedef struct {
 	size_t cursor_row;           /**< 0-indexed line index */
 	size_t cursor_col;           /**< Byte offset within current line */
 	int target_visual_col;       /**< Preferred visual screen column for up/down navigation */
+	int target_soft_col;         /**< Preferred subline visual column in soft-wrap mode */
 
 	/* Viewport scrolling */
 	size_t scroll_row;           /**< First visible line in editor pane */
+	int scroll_subline;          /**< First visible wrapped subline of scroll_row in soft-wrap mode */
 	size_t scroll_col;           /**< Horizontal scroll offset in visual columns */
 	size_t preview_scroll_row;   /**< First visible line in preview pane */
 
@@ -120,6 +122,12 @@ typedef struct {
 	/* Keystroke & autosave state */
 	uint64_t last_key_time;      /**< Monotonic timestamp in ms of the last keypress */
 	uint64_t last_autosave_time; /**< Monotonic timestamp in ms of the last autosave write */
+
+	/* Undo coalescing state */
+	int undo_group_kind;         /**< 0=none/composite, 1=insert, 2=backspace, 3=delete */
+	size_t undo_group_row;       /**< Cursor row after last coalesced keystroke */
+	size_t undo_group_col;       /**< Cursor col after last coalesced keystroke */
+	uint64_t undo_group_time_ms; /**< Monotonic timestamp of last coalesced keystroke */
 
 	/* Hypertext link navigation history */
 	LinkHistoryEntry link_history[MDE_LINK_HISTORY_MAX]; /**< Hypertext navigation breadcrumb stack */
@@ -413,6 +421,12 @@ void editor_undo(Editor *ed);
 /** @brief Redo the most recently undone atomic editing group and reposition cursor. */
 void editor_redo(Editor *ed);
 
+/** @brief Close any open typing undo batch so the next mutation starts a new group. */
+void editor_break_undo_group(Editor *ed);
+
+/** @brief Start a fresh isolated undo group (closing any open typing batch). */
+uint64_t editor_begin_undo_group(Editor *ed);
+
 /* =========================================================================
  * File I/O & Hypertext Linking
  * ========================================================================= */
@@ -566,6 +580,23 @@ bool editor_replace_current_match(Editor *ed, const char *replacement, uint64_t 
  * @return Total number of occurrences replaced.
  */
 size_t editor_replace_all(Editor *ed, const char *query, const char *replacement);
+
+/** @brief Return visible text column width of the editor pane (excluding gutter). */
+int editor_get_content_width(const Editor *ed);
+
+/** @brief Count total wrapped visual rows occupied by buffer row at content_w. */
+int editor_line_visual_rows(const Editor *ed, size_t row, int content_w);
+
+/** @brief Map buffer (row, byte_col) to soft-wrapped (subline, sub_col) at content_w. */
+void editor_soft_wrap_locate(const Editor *ed, size_t row, size_t byte_col,
+							 int content_w, int *out_subline, int *out_sub_col);
+
+/** @brief Map soft-wrapped (target_subline, target_sub_col) back to a UTF-8 byte offset. */
+size_t editor_soft_wrap_col_to_byte(const Editor *ed, size_t row,
+									int target_subline, int target_sub_col, int content_w);
+
+/** @brief Synchronize target_visual_col and target_soft_col with the current cursor position. */
+void editor_sync_target_col(Editor *ed);
 
 /** @brief Clamp and update vertical, horizontal, and preview scroll offsets for view_rows. */
 void editor_update_scroll(Editor *ed, int view_rows);

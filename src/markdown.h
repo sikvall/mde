@@ -109,8 +109,19 @@ typedef struct {
 	bool is_blockquote;        /**< Line is a blockquote */
 	bool is_table_row;         /**< Line is a table row */
 	bool is_footnote_def;      /**< Line is a footnote definition [^...]: */
+	bool is_link_ref_def;      /**< Line is a link reference definition [ref]: url */
 	char code_lang[32];        /**< Active code block language tag */
 } MdParsedLine;
+
+/**
+ * @brief Persistent multi-line fenced code block state across lines.
+ */
+typedef struct {
+	bool in_code_block;        /**< Currently inside a fenced code block */
+	char fence_char;           /**< Opening fence character ('`' or '~') */
+	size_t fence_len;          /**< Opening fence length (>= 3) */
+	char code_lang[32];        /**< Opening fence language identifier */
+} MdFenceState;
 
 /**
  * @brief Initialize an empty MdParsedLine structure.
@@ -165,6 +176,27 @@ bool md_detect_list(const char *line, size_t len,
 					size_t *out_prefix_len,
 					char *out_bullet, size_t bullet_cap,
 					bool *out_is_task, bool *out_task_checked);
+
+/**
+ * @brief Lex a single Markdown line using explicit MdFenceState (exact fence char/length matching).
+ */
+void md_parse_line_state(const char *line, size_t len,
+						 MdFenceState *state, MdParsedLine *out_line);
+
+/**
+ * @brief Return true if a line is a GFM table separator row (e.g. `| --- | :---: |`).
+ */
+bool md_is_table_separator(const char *line, size_t len);
+
+/**
+ * @brief Promote MD_TABLE_CELL spans in a parsed table row to MD_TABLE_HEADER.
+ */
+void md_promote_table_header(MdParsedLine *pl);
+
+/**
+ * @brief Convert heading text into a lowercase hyphenated URL anchor slug (preserving UTF-8).
+ */
+void md_slugify_heading(const char *text, size_t len, char *out_slug, size_t cap);
 
 /**
  * @brief Test whether a line matches a Markdown horizontal rule (---, ***, ___).

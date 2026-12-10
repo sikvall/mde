@@ -6,6 +6,7 @@
 #define _POSIX_C_SOURCE 200809L
 #define _XOPEN_SOURCE 700
 #include "markdown.h"
+#include "utf8.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +28,7 @@ void md_parsed_line_init(MdParsedLine *pl)
 	pl->task_bracket_start = 0;
 	pl->list_indent = 0;
 	pl->is_footnote_def = false;
+	pl->is_link_ref_def = false;
 	pl->is_blockquote = false;
 	pl->is_table_row = false;
 	pl->code_lang[0] = '\0';
@@ -153,6 +155,11 @@ bool md_detect_list(const char *line, size_t len,
 	return false;
 }
 
+static bool md_is_word_char(unsigned char c)
+{
+	return isalnum(c) != 0;
+}
+
 /**
  * @brief Parse inline formatting (bold, italic, code, links, images) within a text range.
  */
@@ -164,15 +171,25 @@ static void parse_inlines(const char *text, size_t text_len, size_t base_offset,
 	size_t i = 0;
 	size_t plain_start = 0;
 
+	/* Negative-result flags prevent O(N^2) scanning on pathological unclosed delimiters */
+	bool no_backtick = false;
+	bool no_rbracket = false;
+	bool no_star3 = false;
+	bool no_star2 = false;
+	bool no_under2 = false;
+	bool no_tilde2 = false;
+	bool no_star1 = false;
+	bool no_under1 = false;
+
 	while (i < text_len) {
-		/* Escaped character (\*) */
+		/* Escaped character (\* or \UTF-8): advance full UTF-8 character */
 		if (text[i] == '\\' && i + 1 < text_len) {
-			i += 2;
+			i = utf8_next_char(text, i + 1, text_len);
 			continue;
 		}
 
 		/* Inline code: `code` */
-		if (text[i] == '`') {
+		if (text[i] == '`' && !no_backtick) {
 			size_t code_start = i;
 			size_t j = i + 1;
 			while (j < text_len && text[j] != '`') j++;
@@ -189,15 +206,30 @@ static void parse_inlines(const char *text, size_t text_len, size_t base_offset,
 				plain_start = i;
 				continue;
 			}
+			no_backtick = true;
 		}
 
-		/* Image: ![alt](url) */
-		if (text[i] == '!' && i + 1 < text_len && text[i + 1] == '[') {
+		/* Image: ![alt](url) with balanced parentheses in URL */
+		if (text[i] == '!' && i + 1 < text_len && text[i + 1] == '[' && !no_rbracket) {
 			size_t close_bracket = i + 2;
 			while (close_bracket < text_len && text[close_bracket] != ']') close_bracket++;
-			if (close_bracket < text_len && close_bracket + 1 < text_len && text[close_bracket + 1] == '(') {
+			if (close_bracket >= text_len) {
+				no_rbracket = true;
+			} else if (close_bracket + 1 < text_len && text[close_bracket + 1] == '(') {
 				size_t close_paren = close_bracket + 2;
-				while (close_paren < text_len && text[close_paren] != ')') close_paren++;
+				int pdepth = 0;
+				while (close_paren < text_len) {
+					if (text[close_paren] == '\\' && close_paren + 1 < text_len) {
+						close_paren += 2;
+						continue;
+					}
+					if (text[close_paren] == '(') pdepth++;
+					else if (text[close_paren] == ')') {
+						if (pdepth == 0) break;
+						pdepth--;
+					}
+					close_paren++;
+				}
 				if (close_paren < text_len) {
 					if (i > plain_start) {
 						md_parsed_line_add_span(pl, base_offset + plain_start, base_offset + i, default_type);
@@ -221,10 +253,12 @@ static void parse_inlines(const char *text, size_t text_len, size_t base_offset,
 		}
 
 		/* Footnote reference: [^note] */
-		if (text[i] == '[' && i + 1 < text_len && text[i + 1] == '^') {
+		if (text[i] == '[' && i + 1 < text_len && text[i + 1] == '^' && !no_rbracket) {
 			size_t cb = i + 2;
 			while (cb < text_len && text[cb] != ']') cb++;
-			if (cb < text_len && cb > i + 2) {
+			if (cb >= text_len) {
+				no_rbracket = true;
+			} else if (cb > i + 2) {
 				if (i > plain_start) {
 					md_parsed_line_add_span(pl, base_offset + plain_start, base_offset + i, default_type);
 				}
@@ -235,13 +269,22 @@ static void parse_inlines(const char *text, size_t text_len, size_t base_offset,
 			}
 		}
 
-		/* Auto-link: http:// or https:// */
+		/* Auto-link: http:// or https:// with balanced parentheses */
 		if ((i + 7 < text_len && strncmp(text + i, "http://", 7) == 0) ||
 			(i + 8 < text_len && strncmp(text + i, "https://", 8) == 0)) {
 			size_t ue = i + 7;
+			int pdepth = 0;
 			while (ue < text_len && !isspace((unsigned char)text[ue]) &&
-				   text[ue] != '>' && text[ue] != ')' && text[ue] != ']' &&
-				   text[ue] != '"' && text[ue] != '\'') ue++;
+				   text[ue] != '>' && text[ue] != ']' &&
+				   text[ue] != '"' && text[ue] != '\'') {
+				if (text[ue] == '(') {
+					pdepth++;
+				} else if (text[ue] == ')') {
+					if (pdepth == 0) break;
+					pdepth--;
+				}
+				ue++;
+			}
 			if (ue > i + 7) {
 				if (i > plain_start) {
 					md_parsed_line_add_span(pl, base_offset + plain_start, base_offset + i, default_type);
@@ -253,11 +296,13 @@ static void parse_inlines(const char *text, size_t text_len, size_t base_offset,
 			}
 		}
 
-		/* Link: [text](url) or reference [text][ref] */
-		if (text[i] == '[') {
+		/* Link: [text][ref] or [text](url) */
+		if (text[i] == '[' && !no_rbracket) {
 			size_t close_bracket = i + 1;
 			while (close_bracket < text_len && text[close_bracket] != ']') close_bracket++;
-			if (close_bracket < text_len && close_bracket + 1 < text_len && text[close_bracket + 1] == '[') {
+			if (close_bracket >= text_len) {
+				no_rbracket = true;
+			} else if (close_bracket + 1 < text_len && text[close_bracket + 1] == '[') {
 				size_t close_ref = close_bracket + 2;
 				while (close_ref < text_len && text[close_ref] != ']') close_ref++;
 				if (close_ref < text_len) {
@@ -278,15 +323,21 @@ static void parse_inlines(const char *text, size_t text_len, size_t base_offset,
 					plain_start = i;
 					continue;
 				}
-			}
-		}
-		/* Link: [text](url) */
-		if (text[i] == '[') {
-			size_t close_bracket = i + 1;
-			while (close_bracket < text_len && text[close_bracket] != ']') close_bracket++;
-			if (close_bracket < text_len && close_bracket + 1 < text_len && text[close_bracket + 1] == '(') {
+			} else if (close_bracket + 1 < text_len && text[close_bracket + 1] == '(') {
 				size_t close_paren = close_bracket + 2;
-				while (close_paren < text_len && text[close_paren] != ')') close_paren++;
+				int pdepth = 0;
+				while (close_paren < text_len) {
+					if (text[close_paren] == '\\' && close_paren + 1 < text_len) {
+						close_paren += 2;
+						continue;
+					}
+					if (text[close_paren] == '(') pdepth++;
+					else if (text[close_paren] == ')') {
+						if (pdepth == 0) break;
+						pdepth--;
+					}
+					close_paren++;
+				}
 				if (close_paren < text_len) {
 					if (i > plain_start) {
 						md_parsed_line_add_span(pl, base_offset + plain_start, base_offset + i, default_type);
@@ -309,7 +360,7 @@ static void parse_inlines(const char *text, size_t text_len, size_t base_offset,
 		}
 
 		/* Bold + Italic: ***text*** */
-		if (i + 2 < text_len && text[i] == '*' && text[i + 1] == '*' && text[i + 2] == '*') {
+		if (i + 2 < text_len && text[i] == '*' && text[i + 1] == '*' && text[i + 2] == '*' && !no_star3) {
 			size_t match = i + 3;
 			while (match + 2 < text_len && !(text[match] == '*' && text[match + 1] == '*' && text[match + 2] == '*')) match++;
 			if (match + 2 < text_len) {
@@ -325,30 +376,51 @@ static void parse_inlines(const char *text, size_t text_len, size_t base_offset,
 				plain_start = i;
 				continue;
 			}
+			no_star3 = true;
 		}
 
-		/* Bold: **text** or __text__ */
-		if (i + 1 < text_len && ((text[i] == '*' && text[i + 1] == '*') || (text[i] == '_' && text[i + 1] == '_'))) {
+		/* Bold: **text** or __text__ (underscore respects intraword boundaries) */
+		if (i + 1 < text_len && ((text[i] == '*' && text[i + 1] == '*' && !no_star2) ||
+								 (text[i] == '_' && text[i + 1] == '_' && !no_under2))) {
 			char marker = text[i];
-			size_t match = i + 2;
-			while (match + 1 < text_len && !(text[match] == marker && text[match + 1] == marker)) match++;
-			if (match + 1 < text_len) {
-				if (i > plain_start) {
-					md_parsed_line_add_span(pl, base_offset + plain_start, base_offset + i, default_type);
+			bool can_open = true;
+			if (marker == '_' && i > 0 && md_is_word_char((unsigned char)text[i - 1])) {
+				can_open = false;
+			}
+			if (can_open) {
+				size_t match = i + 2;
+				bool found_close = false;
+				while (match + 1 < text_len) {
+					if (text[match] == marker && text[match + 1] == marker) {
+						if (marker == '_' && match + 2 < text_len && md_is_word_char((unsigned char)text[match + 2])) {
+							match++;
+							continue;
+						}
+						found_close = true;
+						break;
+					}
+					match++;
 				}
-				md_parsed_line_add_span(pl, base_offset + i, base_offset + i + 2, MD_BOLD_MARKER);
-				if (match > i + 2) {
-					md_parsed_line_add_span(pl, base_offset + i + 2, base_offset + match, MD_BOLD_TEXT);
+				if (found_close) {
+					if (i > plain_start) {
+						md_parsed_line_add_span(pl, base_offset + plain_start, base_offset + i, default_type);
+					}
+					md_parsed_line_add_span(pl, base_offset + i, base_offset + i + 2, MD_BOLD_MARKER);
+					if (match > i + 2) {
+						md_parsed_line_add_span(pl, base_offset + i + 2, base_offset + match, MD_BOLD_TEXT);
+					}
+					md_parsed_line_add_span(pl, base_offset + match, base_offset + match + 2, MD_BOLD_MARKER);
+					i = match + 2;
+					plain_start = i;
+					continue;
 				}
-				md_parsed_line_add_span(pl, base_offset + match, base_offset + match + 2, MD_BOLD_MARKER);
-				i = match + 2;
-				plain_start = i;
-				continue;
+				if (marker == '*') no_star2 = true;
+				else no_under2 = true;
 			}
 		}
 
 		/* Strikethrough: ~~text~~ */
-		if (i + 1 < text_len && text[i] == '~' && text[i + 1] == '~') {
+		if (i + 1 < text_len && text[i] == '~' && text[i + 1] == '~' && !no_tilde2) {
 			size_t match = i + 2;
 			while (match + 1 < text_len && !(text[match] == '~' && text[match + 1] == '~')) match++;
 			if (match + 1 < text_len) {
@@ -364,23 +436,46 @@ static void parse_inlines(const char *text, size_t text_len, size_t base_offset,
 				plain_start = i;
 				continue;
 			}
+			no_tilde2 = true;
 		}
 
-		/* Italic: *text* or _text_ */
-		if ((text[i] == '*' || text[i] == '_') && (i == 0 || text[i - 1] != text[i])) {
+		/* Italic: *text* or _text_ (underscore respects intraword boundaries) */
+		if (((text[i] == '*' && !no_star1) || (text[i] == '_' && !no_under1)) &&
+			(i == 0 || text[i - 1] != text[i])) {
 			char marker = text[i];
-			size_t match = i + 1;
-			while (match < text_len && text[match] != marker) match++;
-			if (match < text_len && match > i + 1) {
-				if (i > plain_start) {
-					md_parsed_line_add_span(pl, base_offset + plain_start, base_offset + i, default_type);
+			bool can_open = true;
+			if (marker == '_' && i > 0 && md_is_word_char((unsigned char)text[i - 1])) {
+				can_open = false;
+			}
+			if (can_open) {
+				size_t match = i + 1;
+				bool found_close = false;
+				while (match < text_len) {
+					if (text[match] == marker) {
+						if (marker == '_' && match + 1 < text_len && md_is_word_char((unsigned char)text[match + 1])) {
+							match++;
+							continue;
+						}
+						if (match > i + 1) {
+							found_close = true;
+							break;
+						}
+					}
+					match++;
 				}
-				md_parsed_line_add_span(pl, base_offset + i, base_offset + i + 1, MD_ITALIC_MARKER);
-				md_parsed_line_add_span(pl, base_offset + i + 1, base_offset + match, MD_ITALIC_TEXT);
-				md_parsed_line_add_span(pl, base_offset + match, base_offset + match + 1, MD_ITALIC_MARKER);
-				i = match + 1;
-				plain_start = i;
-				continue;
+				if (found_close) {
+					if (i > plain_start) {
+						md_parsed_line_add_span(pl, base_offset + plain_start, base_offset + i, default_type);
+					}
+					md_parsed_line_add_span(pl, base_offset + i, base_offset + i + 1, MD_ITALIC_MARKER);
+					md_parsed_line_add_span(pl, base_offset + i + 1, base_offset + match, MD_ITALIC_TEXT);
+					md_parsed_line_add_span(pl, base_offset + match, base_offset + match + 1, MD_ITALIC_MARKER);
+					i = match + 1;
+					plain_start = i;
+					continue;
+				}
+				if (marker == '*') no_star1 = true;
+				else no_under1 = true;
 			}
 		}
 
@@ -392,10 +487,59 @@ static void parse_inlines(const char *text, size_t text_len, size_t base_offset,
 	}
 }
 
-/** @brief Lex a single Markdown line into token spans, updating multi-line code-fence state. */
-void md_parse_line(const char *line, size_t len,
-				   bool *in_code_block, char *code_lang, size_t lang_cap,
-				   MdParsedLine *out_line)
+/** @brief Convert heading text into a lowercase hyphenated URL anchor slug (preserving UTF-8). */
+void md_slugify_heading(const char *text, size_t len, char *out_slug, size_t cap)
+{
+	if (!out_slug || cap == 0) return;
+	size_t pos = 0;
+	bool prev_dash = true;
+	for (size_t i = 0; i < len && pos + 1 < cap; ++i) {
+		unsigned char c = (unsigned char)text[i];
+		if (isalnum(c)) {
+			out_slug[pos++] = (char)tolower(c);
+			prev_dash = false;
+		} else if (c >= 0x80) {
+			out_slug[pos++] = (char)c;
+			prev_dash = false;
+		} else if ((c == ' ' || c == '-' || c == '_') && !prev_dash) {
+			out_slug[pos++] = '-';
+			prev_dash = true;
+		}
+	}
+	while (pos > 0 && out_slug[pos - 1] == '-') pos--;
+	out_slug[pos] = '\0';
+}
+
+/** @brief Return true if a line is a GFM table separator row (e.g. `| --- | :---: |`). */
+bool md_is_table_separator(const char *line, size_t len)
+{
+	if (!line || len == 0) return false;
+	size_t i = 0;
+	while (i < len && (line[i] == ' ' || line[i] == '\t')) i++;
+	if (i >= len || line[i] != '|') return false;
+	bool has_dash = false;
+	for (; i < len; ++i) {
+		char c = line[i];
+		if (c == '-') has_dash = true;
+		else if (c != '|' && c != ':' && c != ' ' && c != '\t') return false;
+	}
+	return has_dash;
+}
+
+/** @brief Promote MD_TABLE_CELL spans in a parsed table row to MD_TABLE_HEADER. */
+void md_promote_table_header(MdParsedLine *pl)
+{
+	if (!pl || !pl->is_table_row) return;
+	for (size_t i = 0; i < pl->span_count; ++i) {
+		if (pl->spans[i].type == MD_TABLE_CELL) {
+			pl->spans[i].type = MD_TABLE_HEADER;
+		}
+	}
+}
+
+/** @brief Lex a single Markdown line using explicit MdFenceState (exact fence char/length matching). */
+void md_parse_line_state(const char *line, size_t len,
+						 MdFenceState *state, MdParsedLine *out_line)
 {
 	if (!out_line) return;
 	md_parsed_line_init(out_line);
@@ -404,7 +548,7 @@ void md_parse_line(const char *line, size_t len,
 	size_t indent = 0;
 	while (indent < len && (line[indent] == ' ' || line[indent] == '\t')) indent++;
 
-	/* Code fence delimiter: ``` or ~~~ */
+	/* Code fence delimiter: ``` or ~~~ (3+ matching chars) */
 	if (indent + 3 <= len &&
 		((line[indent] == '`' && line[indent + 1] == '`' && line[indent + 2] == '`') ||
 		 (line[indent] == '~' && line[indent + 1] == '~' && line[indent + 2] == '~'))) {
@@ -412,49 +556,84 @@ void md_parse_line(const char *line, size_t len,
 		char fence_char = line[indent];
 		size_t fence_end = indent;
 		while (fence_end < len && line[fence_end] == fence_char) fence_end++;
+		size_t fence_len = fence_end - indent;
 
-		if (in_code_block && *in_code_block) {
-			/* Closing code block fence */
-			*in_code_block = false;
-			if (code_lang && lang_cap > 0) code_lang[0] = '\0';
-			md_parsed_line_add_span(out_line, 0, len, MD_CODE_FENCE);
-			out_line->is_code_block = true;
-			return;
-		} else {
-			/* Opening code block fence */
-			if (in_code_block) *in_code_block = true;
-			out_line->is_code_block = true;
-
-			md_parsed_line_add_span(out_line, 0, fence_end, MD_CODE_FENCE);
-
-			/* Extract language identifier */
-			size_t lang_start = fence_end;
-			while (lang_start < len && isspace((unsigned char)line[lang_start])) lang_start++;
-			size_t lang_end = lang_start;
-			while (lang_end < len && !isspace((unsigned char)line[lang_end])) lang_end++;
-
-			if (lang_end > lang_start) {
-				md_parsed_line_add_span(out_line, lang_start, lang_end, MD_CODE_FENCE_LANG);
-				if (code_lang && lang_cap > 0) {
-					size_t l = lang_end - lang_start;
-					if (l >= lang_cap) l = lang_cap - 1;
-					memcpy(code_lang, line + lang_start, l);
-					code_lang[l] = '\0';
-					snprintf(out_line->code_lang, sizeof(out_line->code_lang), "%s", code_lang);
+		if (state && state->in_code_block) {
+			/* CommonMark closing fence: same char, length >= opening, only trailing whitespace */
+			bool trailing_ws_only = true;
+			for (size_t k = fence_end; k < len; ++k) {
+				if (!isspace((unsigned char)line[k])) {
+					trailing_ws_only = false;
+					break;
 				}
 			}
-			if (lang_end < len) {
-				md_parsed_line_add_span(out_line, lang_end, len, MD_TEXT);
+			bool char_ok = (state->fence_char == '\0' || fence_char == state->fence_char);
+			bool len_ok = (state->fence_len == 0 || fence_len >= state->fence_len);
+			if (char_ok && len_ok && trailing_ws_only) {
+				state->in_code_block = false;
+				state->fence_char = '\0';
+				state->fence_len = 0;
+				state->code_lang[0] = '\0';
+				md_parsed_line_add_span(out_line, 0, len, MD_CODE_FENCE);
+				out_line->is_code_block = true;
+				return;
 			}
+			/* Otherwise treat as ordinary code block line */
+			out_line->is_code_block = true;
+			if (state->code_lang[0]) {
+				snprintf(out_line->code_lang, sizeof(out_line->code_lang), "%s", state->code_lang);
+			}
+			md_parsed_line_add_span(out_line, 0, len, MD_CODE_BLOCK_LINE);
 			return;
+		} else {
+			/* Opening code block fence (backtick info strings cannot contain backticks) */
+			bool info_valid = true;
+			if (fence_char == '`') {
+				for (size_t k = fence_end; k < len; ++k) {
+					if (line[k] == '`') {
+						info_valid = false;
+						break;
+					}
+				}
+			}
+			if (info_valid) {
+				if (state) {
+					state->in_code_block = true;
+					state->fence_char = fence_char;
+					state->fence_len = fence_len;
+					state->code_lang[0] = '\0';
+				}
+				out_line->is_code_block = true;
+				md_parsed_line_add_span(out_line, 0, fence_end, MD_CODE_FENCE);
+
+				size_t lang_start = fence_end;
+				while (lang_start < len && isspace((unsigned char)line[lang_start])) lang_start++;
+				size_t lang_end = lang_start;
+				while (lang_end < len && !isspace((unsigned char)line[lang_end])) lang_end++;
+
+				if (lang_end > lang_start) {
+					md_parsed_line_add_span(out_line, lang_start, lang_end, MD_CODE_FENCE_LANG);
+					size_t l = lang_end - lang_start;
+					if (l >= sizeof(out_line->code_lang)) l = sizeof(out_line->code_lang) - 1;
+					memcpy(out_line->code_lang, line + lang_start, l);
+					out_line->code_lang[l] = '\0';
+					if (state) {
+						snprintf(state->code_lang, sizeof(state->code_lang), "%s", out_line->code_lang);
+					}
+				}
+				if (lang_end < len) {
+					md_parsed_line_add_span(out_line, lang_end, len, MD_TEXT);
+				}
+				return;
+			}
 		}
 	}
 
 	/* Inside an active fenced code block */
-	if (in_code_block && *in_code_block) {
+	if (state && state->in_code_block) {
 		out_line->is_code_block = true;
-		if (code_lang && code_lang[0]) {
-			snprintf(out_line->code_lang, sizeof(out_line->code_lang), "%s", code_lang);
+		if (state->code_lang[0]) {
+			snprintf(out_line->code_lang, sizeof(out_line->code_lang), "%s", state->code_lang);
 		}
 		md_parsed_line_add_span(out_line, 0, len, MD_CODE_BLOCK_LINE);
 		return;
@@ -481,6 +660,7 @@ void md_parse_line(const char *line, size_t len,
 		size_t cb = indent + 1;
 		while (cb < len && line[cb] != ']') cb++;
 		if (cb < len && cb + 1 < len && line[cb + 1] == ':') {
+			out_line->is_link_ref_def = true;
 			size_t def_end = cb + 2;
 			while (def_end < len && line[def_end] == ' ') def_end++;
 			md_parsed_line_add_span(out_line, indent, indent + 1, MD_LINK_BRACKET);
@@ -581,12 +761,33 @@ void md_parse_line(const char *line, size_t len,
 		out_line->is_table_row = true;
 		size_t cur = 0;
 		while (cur < len) {
+			bool escaped = false;
 			if (line[cur] == '|') {
+				size_t bs = 0;
+				size_t p = cur;
+				while (p > 0 && line[p - 1] == '\\') {
+					bs++;
+					p--;
+				}
+				escaped = ((bs % 2) == 1);
+			}
+			if (line[cur] == '|' && !escaped) {
 				md_parsed_line_add_span(out_line, cur, cur + 1, MD_TABLE_BORDER);
 				cur++;
 			} else {
 				size_t cell_start = cur;
-				while (cur < len && line[cur] != '|') cur++;
+				while (cur < len) {
+					if (line[cur] == '|') {
+						size_t bs = 0;
+						size_t p = cur;
+						while (p > cell_start && line[p - 1] == '\\') {
+							bs++;
+							p--;
+						}
+						if ((bs % 2) == 0) break;
+					}
+					cur++;
+				}
 				parse_inlines(line + cell_start, cur - cell_start, cell_start, out_line, MD_TABLE_CELL);
 			}
 		}
@@ -595,4 +796,45 @@ void md_parse_line(const char *line, size_t len,
 
 	/* Regular text paragraph */
 	parse_inlines(line, len, 0, out_line, MD_TEXT);
+}
+
+/** @brief Lex a single Markdown line into token spans, updating multi-line code-fence state. */
+void md_parse_line(const char *line, size_t len,
+				   bool *in_code_block, char *code_lang, size_t lang_cap,
+				   MdParsedLine *out_line)
+{
+	static const bool *s_last_flag = NULL;
+	static char s_last_fence_char = '\0';
+	static size_t s_last_fence_len = 0;
+
+	MdFenceState st;
+	memset(&st, 0, sizeof(st));
+	if (in_code_block && *in_code_block) {
+		st.in_code_block = true;
+		if (in_code_block == s_last_flag) {
+			st.fence_char = s_last_fence_char;
+			st.fence_len = s_last_fence_len;
+		}
+		if (code_lang && code_lang[0]) {
+			snprintf(st.code_lang, sizeof(st.code_lang), "%s", code_lang);
+		}
+	}
+
+	md_parse_line_state(line, len, &st, out_line);
+
+	if (in_code_block) {
+		*in_code_block = st.in_code_block;
+		if (st.in_code_block) {
+			s_last_flag = in_code_block;
+			s_last_fence_char = st.fence_char;
+			s_last_fence_len = st.fence_len;
+		} else if (in_code_block == s_last_flag) {
+			s_last_flag = NULL;
+			s_last_fence_char = '\0';
+			s_last_fence_len = 0;
+		}
+	}
+	if (code_lang && lang_cap > 0) {
+		snprintf(code_lang, lang_cap, "%s", st.code_lang);
+	}
 }

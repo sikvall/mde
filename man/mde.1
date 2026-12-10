@@ -1,4 +1,4 @@
-.TH MDE 1 "December 2026" "mde 0.2.1" "User Commands"
+.TH MDE 1 "December 2026" "mde 0.2.2" "User Commands"
 .SH NAME
 mde \- full-screen text-mode Markdown editor
 .SH SYNOPSIS
@@ -29,6 +29,9 @@ Set the line wrapping mode or column limit at startup.
 \fBsoft\fR (visual soft-wrapping without physical newlines), \fBoff\fR (or \fBnone\fR /
 \fB0\fR) to disable wrapping, or an integer between \fB20\fR and \fB255\fR for hard wrapping.
 Defaults to \fBhard\fR at \fB68\fR columns (unless overridden by \fI~/.config/mde/config\fR).
+.TP
+.B \-\-
+End of command-line options; treat subsequent arguments as file paths (allowing filenames beginning with \fB\-\fR).
 .SH VIEW MODES
 Press \fBF2\fR or \fBAlt+P\fR to cycle between three editing modes:
 .TP

@@ -1,6 +1,6 @@
 name: mde
 base: core22
-version: '0.2.1'
+version: '0.2.2'
 summary: Full-screen text-mode Markdown editor with native EPUB exporter
 description: |
   mde is a fast terminal Markdown editor written in C11 and ncursesw featuring
@@ -35,6 +35,7 @@ parts:
     stage-packages:
       - libncursesw6
       - libtinfo6
+      # core22 (Ubuntu 22.04) ships libzip4; bump to libzip4t64 / libzip5 if upgrading base to core24+
       - libzip4
     override-build: |
       ./configure --prefix=/usr --mandir=/usr/share/man --docdir=/usr/share/doc/mde --disable-werror

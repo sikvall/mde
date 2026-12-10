@@ -13,6 +13,7 @@
 #include <locale.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <fcntl.h>
 #include <limits.h>
 
 #ifndef MDE_SRCDIR
@@ -36,6 +37,9 @@
 static int g_tests_run = 0;
 static int g_tests_passed = 0;
 
+static char *read_entire_file(const char *path);
+static void write_text_file(const char *path, const char *content);
+
 #define TEST_ASSERT(cond, msg) do { \
 	g_tests_run++; \
 	if (cond) { \
@@ -52,9 +56,9 @@ static void test_version(void)
 	printf("--- Testing Version & Build Metadata ---\n");
 	TEST_ASSERT(strcmp(MDE_APP_NAME, "mde") == 0, "App name is 'mde'");
 	TEST_ASSERT(strcmp(MDE_APP_TITLE, "Markdown Editor") == 0, "App title is 'Markdown Editor'");
-	TEST_ASSERT(strcmp(MDE_VERSION_STRING, "0.2.1") == 0, "Version string is '0.2.1'");
-	TEST_ASSERT(MDE_VERSION_MAJOR == 0 && MDE_VERSION_MINOR == 2 && MDE_VERSION_PATCH == 1,
-				"Numeric version macros match 0.2.1");
+	TEST_ASSERT(strcmp(MDE_VERSION_STRING, "0.2.2") == 0, "Version string is '0.2.2'");
+	TEST_ASSERT(MDE_VERSION_MAJOR == 0 && MDE_VERSION_MINOR == 2 && MDE_VERSION_PATCH == 2,
+				"Numeric version macros match 0.2.2");
 	TEST_ASSERT(strlen(MDE_BUILD_DATE) > 0, "Build date is non-empty");
 	TEST_ASSERT(strlen(MDE_BUILD_TIME) > 0, "Build time is non-empty");
 	TEST_ASSERT(strcmp(MDE_AUTHOR, "Täpp Anders Sikvall") == 0, "Author is 'Täpp Anders Sikvall'");
@@ -143,9 +147,50 @@ static void test_buffer_and_undo(void)
 	TEST_ASSERT(loaded, "Buffer loaded from file");
 	TEST_ASSERT(strcmp(buffer_line(&buf2, 0), "Hell Markdown") == 0, "Loaded content matches saved content");
 
+	/* Empty buffer (count == 0) bounds safety */
+	Buffer zbuf;
+	memset(&zbuf, 0, sizeof(zbuf));
+	TEST_ASSERT(!buffer_insert_string(&zbuf, 0, 0, "x", 1, 1), "Insert on count==0 buffer returns false cleanly");
+	TEST_ASSERT(!buffer_delete_range(&zbuf, 0, 0, 1, 1), "Delete on count==0 buffer returns false cleanly");
+	TEST_ASSERT(!buffer_split_line(&zbuf, 0, 0, 1), "Split on count==0 buffer returns false cleanly");
+	TEST_ASSERT(!buffer_replace_line(&zbuf, 0, "x", 1, 1), "Replace on count==0 buffer returns false cleanly");
+
+	/* buffer_replace_line on an empty line succeeds cleanly */
+	TEST_ASSERT(buffer_replace_line(&buf2, 0, "", 0, buffer_next_group(&buf2)), "Replace line to empty");
+	TEST_ASSERT(buffer_replace_line(&buf2, 0, "Restored", 8, buffer_next_group(&buf2)), "Replace empty line to text");
+	TEST_ASSERT(strcmp(buffer_line(&buf2, 0), "Restored") == 0, "Replaced empty line matches");
+
+	/* Failed buffer_load on directory/missing file preserves existing buffer */
+	TEST_ASSERT(!buffer_load(&buf2, "/tmp"), "Loading a directory returns false");
+	TEST_ASSERT(strcmp(buffer_line(&buf2, 0), "Restored") == 0, "Failed load preserves existing buffer content");
+
+	/* Trailing empty line round-trip preservation */
+	const char *trail_path = "/tmp/test_mde_trailing_blank.md";
+	write_text_file(trail_path, "Alpha\n\n");
+	TEST_ASSERT(buffer_load(&buf2, trail_path), "Loaded file with trailing blank line");
+	TEST_ASSERT(buffer_line_count(&buf2) == 2, "Buffer preserved 2 lines for 'Alpha\\n\\n'");
+	TEST_ASSERT(buffer_line_len(&buf2, 1) == 0, "Trailing line is empty");
+	TEST_ASSERT(buffer_save(&buf2, trail_path), "Saved buffer with trailing blank line");
+	char *trail_raw = read_entire_file(trail_path);
+	TEST_ASSERT(trail_raw != NULL && strcmp(trail_raw, "Alpha\n\n") == 0, "Saved file kept exact trailing blank line");
+	free(trail_raw);
+
+	/* CRLF + trailing blank line round-trip preservation */
+	const char *crlf_path = "/tmp/test_mde_crlf.md";
+	write_text_file(crlf_path, "One\r\nTwo\r\n\r\n");
+	TEST_ASSERT(buffer_load(&buf2, crlf_path), "Loaded CRLF file");
+	TEST_ASSERT(buf2.has_crlf_endings, "Detected CRLF line endings");
+	TEST_ASSERT(buffer_save(&buf2, crlf_path), "Saved CRLF file");
+	char *crlf_raw = read_entire_file(crlf_path);
+	TEST_ASSERT(crlf_raw != NULL && strcmp(crlf_raw, "One\r\nTwo\r\n\r\n") == 0,
+				"Saved file preserved CRLF endings and trailing blank line");
+	free(crlf_raw);
+
 	buffer_free(&buf);
 	buffer_free(&buf2);
 	remove(test_path);
+	remove(trail_path);
+	remove(crlf_path);
 }
 
 /** @brief Verify Markdown block and inline token span lexing across syntax constructs. */
@@ -3234,7 +3279,845 @@ static void test_improvements_suite(void)
 	editor_free(&ed);
 }
 
+/** @brief Verify P0 fixes: backup permissions/symlinks/mtime, undo grouping, config validation. */
+static void test_p0_hardening(void)
+{
+	printf("--- Testing P0 Hardening (Backup Security, Undo Grouping, Config Validation) ---\n");
+
+	/* 1. Tilde backup mode preservation + symlink refusal */
+	const char *bdir = "/tmp/mde_test_p0_bak";
+	mkdir(bdir, 0755);
+	const char *orig_f = "/tmp/mde_test_p0_bak/secret.md";
+	const char *tilde_f = "/tmp/mde_test_p0_bak/secret.md~";
+	const char *auto_f = "/tmp/mde_test_p0_bak/#secret.md#";
+	const char *trap_f = "/tmp/mde_test_p0_bak/trap.txt";
+	remove(orig_f);
+	remove(tilde_f);
+	remove(auto_f);
+	remove(trap_f);
+
+	write_text_file(orig_f, "Secret text\n");
+	chmod(orig_f, 0600);
+	TEST_ASSERT(backup_create_tilde(orig_f), "backup_create_tilde succeeds");
+	struct stat tst;
+	TEST_ASSERT(stat(tilde_f, &tst) == 0 && (tst.st_mode & 0777) == 0600,
+				"backup_create_tilde preserved 0600 permissions");
+	remove(tilde_f);
+
+	write_text_file(trap_f, "keep\n");
+	int sl1 = symlink(trap_f, tilde_f);
+	TEST_ASSERT(sl1 == 0, "Created trap symlink for tilde");
+	TEST_ASSERT(!backup_create_tilde(orig_f), "backup_create_tilde refuses symlink destination");
+
+	Editor bed;
+	editor_init(&bed, orig_f);
+	editor_insert_char(&bed, "X", 1);
+	int sl2 = symlink(trap_f, auto_f);
+	TEST_ASSERT(sl2 == 0, "Created trap symlink for autosave");
+	TEST_ASSERT(!backup_create_autosave(orig_f, &bed.buffer), "backup_create_autosave refuses symlink destination");
+	char *trap_chk = read_entire_file(trap_f);
+	TEST_ASSERT(trap_chk != NULL && strcmp(trap_chk, "keep\n") == 0, "Trap file untouched");
+	free(trap_chk);
+	remove(tilde_f);
+	remove(auto_f);
+
+	/* Autosave sub-second timestamp check */
+	TEST_ASSERT(backup_create_autosave(orig_f, &bed.buffer), "backup_create_autosave creates regular file");
+	struct timespec older_ts[2] = { { 1700000000, 100000000L }, { 1700000000, 100000000L } };
+	struct timespec newer_ts[2] = { { 1700000000, 500000000L }, { 1700000000, 500000000L } };
+	utimensat(AT_FDCWD, auto_f, older_ts, 0);
+	utimensat(AT_FDCWD, orig_f, newer_ts, 0);
+	TEST_ASSERT(!backup_has_autosave(orig_f, NULL, 0),
+				"backup_has_autosave detects same-second stale autosave via nanoseconds");
+	utimensat(AT_FDCWD, orig_f, older_ts, 0);
+	utimensat(AT_FDCWD, auto_f, newer_ts, 0);
+	TEST_ASSERT(backup_has_autosave(orig_f, NULL, 0),
+				"backup_has_autosave detects same-second newer autosave via nanoseconds");
+
+	editor_free(&bed);
+	remove(auto_f);
+	remove(trap_f);
+	remove(orig_f);
+
+	/* 2. Undo grouping isolation across typing, composite ops, cursor moves, and backspace */
+	Editor ued;
+	editor_init(&ued, NULL);
+	editor_insert_char(&ued, "a", 1);
+	editor_insert_char(&ued, "b", 1);
+	editor_smart_enter(&ued);
+	editor_insert_char(&ued, "c", 1);
+	editor_insert_char(&ued, "d", 1);
+	TEST_ASSERT(buffer_line_count(&ued.buffer) == 2 && strcmp(buffer_line(&ued.buffer, 1), "cd") == 0,
+				"Inserted 'ab<Enter>cd'");
+
+	editor_undo(&ued);
+	TEST_ASSERT(buffer_line_count(&ued.buffer) == 2 && strcmp(buffer_line(&ued.buffer, 1), "") == 0,
+				"First undo reverted only 'cd' (did not merge into smart_enter)");
+	editor_undo(&ued);
+	TEST_ASSERT(buffer_line_count(&ued.buffer) == 1 && strcmp(buffer_line(&ued.buffer, 0), "ab") == 0,
+				"Second undo reverted only smart_enter (did not merge with 'ab')");
+	editor_undo(&ued);
+	TEST_ASSERT(buffer_line_count(&ued.buffer) == 1 && strcmp(buffer_line(&ued.buffer, 0), "") == 0,
+				"Third undo reverted initial 'ab' batch cleanly");
+
+	/* Cursor navigation separates typing groups */
+	editor_insert_char(&ued, "x", 1);
+	editor_insert_char(&ued, "y", 1);
+	editor_move_left(&ued);
+	editor_move_right(&ued);
+	editor_insert_char(&ued, "z", 1);
+	TEST_ASSERT(strcmp(buffer_line(&ued.buffer, 0), "xyz") == 0, "Typed 'xyz' around cursor move");
+	editor_undo(&ued);
+	TEST_ASSERT(strcmp(buffer_line(&ued.buffer, 0), "xy") == 0, "Cursor move separated 'z' from 'xy' undo group");
+
+	/* Backspace separates from insert typing */
+	editor_backspace(&ued);
+	TEST_ASSERT(strcmp(buffer_line(&ued.buffer, 0), "x") == 0, "Backspace removed 'y'");
+	editor_undo(&ued);
+	TEST_ASSERT(strcmp(buffer_line(&ued.buffer, 0), "xy") == 0, "Undo restored backspaced 'y' without undoing 'xy'");
+	editor_free(&ued);
+
+	/* 3. Strict config parsing & bounds validation + >255-byte lines */
+	const char *old_xdg = getenv("XDG_CONFIG_HOME");
+	char *saved_xdg = old_xdg ? strdup(old_xdg) : NULL;
+	const char *cfg_dir = "/tmp/mde_test_p0_cfg";
+	const char *cfg_app = "/tmp/mde_test_p0_cfg/mde";
+	const char *cfg_file = "/tmp/mde_test_p0_cfg/mde/config";
+	mkdir(cfg_dir, 0755);
+	mkdir(cfg_app, 0755);
+
+	char long_comment[512];
+	memset(long_comment + 2, 'c', 320);
+	long_comment[0] = '#';
+	long_comment[1] = ' ';
+	snprintf(long_comment + 322, sizeof(long_comment) - 322,
+			 "\nwrap_col=5\ntab_size=abc\nview_mode=99\ntab_size=4\n");
+	write_text_file(cfg_file, long_comment);
+
+	setenv("XDG_CONFIG_HOME", cfg_dir, 1);
+	MdeConfig cfg;
+	TEST_ASSERT(config_load(&cfg), "config_load parses file with >255-char lines cleanly");
+	TEST_ASSERT(cfg.wrap_col == MDE_WRAP_COL_DEFAULT, "Invalid out-of-range wrap_col=5 kept default");
+	TEST_ASSERT(cfg.tab_size == 4, "Non-numeric tab_size=abc rejected while valid tab_size=4 applied after >255B line");
+	TEST_ASSERT(cfg.view_mode == 0, "Out-of-range view_mode=99 kept default");
+
+	if (saved_xdg) {
+		setenv("XDG_CONFIG_HOME", saved_xdg, 1);
+		free(saved_xdg);
+	} else {
+		unsetenv("XDG_CONFIG_HOME");
+	}
+	remove(cfg_file);
+}
+
+/** @brief Verify P1 items 7-9: EPUB cross-links/footnotes/escaping/dedup and HTML/XML/LaTeX/Man parity. */
+static void test_p1_exports(void)
+{
+	printf("--- Testing P1 Exports (EPUB Cross-Links/Footnotes/XML, Front Matter, Ref Links) ---\n");
+
+	/* Item 7: Multi-chapter EPUB cross-chapter links */
+	const char *book_epub = "/tmp/mde_test_book_links.epub";
+	remove(book_epub);
+	char err[256] = {0};
+	TEST_ASSERT(epub_convert_file(MDE_SRCDIR "/examples/book/main.md", book_epub, NULL, err, sizeof(err)),
+				"Converted multi-file examples/book/main.md to EPUB");
+	int zerr = 0;
+	zip_t *za = zip_open(book_epub, ZIP_RDONLY, &zerr);
+	TEST_ASSERT(za != NULL, "Opened book EPUB archive");
+	if (za) {
+		char *ch1 = zip_test_read_entry(za, "EPUB/ch001.xhtml", NULL);
+		TEST_ASSERT(ch1 != NULL &&
+					strstr(ch1, "href=\"ch002.xhtml\"") != NULL &&
+					strstr(ch1, "href=\"ch003.xhtml\"") != NULL &&
+					strstr(ch1, "href=\"ch004.xhtml\"") != NULL,
+					"ch001.xhtml resolves forward chapter links to ch002/ch003/ch004.xhtml");
+		free(ch1);
+
+		char *ch2 = zip_test_read_entry(za, "EPUB/ch002.xhtml", NULL);
+		TEST_ASSERT(ch2 != NULL &&
+					strstr(ch2, "href=\"ch001.xhtml\"") != NULL &&
+					strstr(ch2, "href=\"ch003.xhtml\"") != NULL,
+					"ch002.xhtml links back to ch001.xhtml and forward to ch003.xhtml");
+		free(ch2);
+		zip_close(za);
+	}
+	remove(book_epub);
+
+	/* Item 8a: Cross-chapter footnotes & EPUB 2 compliance + XML escaping */
+	Buffer fn_book;
+	buffer_init(&fn_book);
+	const char *fn_src =
+		"---\n"
+		"title: \"Special <Book>\"\n"
+		"language: en\"x\n"
+		"identifier: urn:id&1\n"
+		"date: 2026<1\n"
+		"---\n"
+		"# Chapter 1\n"
+		"First ref[^fn&1] here.\n"
+		"\n"
+		"# Chapter 2\n"
+		"Second body.\n"
+		"\n"
+		"[^fn&1]: Note in ch2.";
+	const char *p = fn_src;
+	size_t r = 0;
+	while (*p) {
+		const char *nl = strchr(p, '\n');
+		size_t llen = nl ? (size_t)(nl - p) : strlen(p);
+		if (r > 0) buffer_split_line(&fn_book, r - 1, buffer_line_len(&fn_book, r - 1), 0);
+		buffer_replace_line(&fn_book, r, p, llen, 0);
+		r++;
+		if (!nl) break;
+		p = nl + 1;
+	}
+
+	EpubOptions ep2_opts;
+	epub_options_init(&ep2_opts);
+	ep2_opts.version = EPUB_VERSION_2;
+	const char *ep2_path = "/tmp/mde_test_ep2_escape.epub";
+	remove(ep2_path);
+	TEST_ASSERT(epub_convert_buffer(&fn_book, ep2_path, &ep2_opts, err, sizeof(err)),
+				"EPUB 2 conversion with special XML metadata chars succeeded");
+	za = zip_open(ep2_path, ZIP_RDONLY, &zerr);
+	if (za) {
+		char *ch1 = zip_test_read_entry(za, "EPUB/ch001.xhtml", NULL);
+		TEST_ASSERT(ch1 != NULL &&
+					strstr(ch1, "href=\"ch002.xhtml#fn-fn&amp;1\"") != NULL &&
+					strstr(ch1, "epub:type=") == NULL,
+					"EPUB 2 links cross-chapter footnote to ch002.xhtml, escapes ID, and omits epub:type");
+		free(ch1);
+
+		char *ch2 = zip_test_read_entry(za, "EPUB/ch002.xhtml", NULL);
+		TEST_ASSERT(ch2 != NULL &&
+					strstr(ch2, "href=\"ch001.xhtml#fnref-fn&amp;1\"") != NULL &&
+					strstr(ch2, "epub:type=") == NULL,
+					"EPUB 2 footnote backlink points to ch001.xhtml without epub:type");
+		free(ch2);
+
+		char *opf = zip_test_read_entry(za, "EPUB/package.opf", NULL);
+		TEST_ASSERT(opf != NULL &&
+					strstr(opf, "urn:id&amp;1") != NULL &&
+					strstr(opf, "en&quot;x") != NULL &&
+					strstr(opf, "2026&lt;1") != NULL,
+					"OPF escapes identifier, language, and date fields");
+		free(opf);
+		zip_close(za);
+	}
+	remove(ep2_path);
+	buffer_free(&fn_book);
+
+	/* Item 8b: Canonical image deduplication */
+	const char *img_dir = "/tmp/mde_test_dedup_imgs";
+	mkdir(img_dir, 0755);
+	const char *img_md_path = "/tmp/mde_test_dedup_imgs/doc.md";
+	const char *img_png_path = "/tmp/mde_test_dedup_imgs/pic.png";
+	static const unsigned char png_bytes[] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0 };
+	FILE *ipf = fopen(img_png_path, "wb");
+	if (ipf) { fwrite(png_bytes, 1, sizeof(png_bytes), ipf); fclose(ipf); }
+	write_text_file(img_md_path, "# Img Test\n![One](./pic.png) and ![Two](pic.png)\n");
+	const char *dedup_epub = "/tmp/mde_test_dedup.epub";
+	remove(dedup_epub);
+	TEST_ASSERT(epub_convert_file(img_md_path, dedup_epub, NULL, err, sizeof(err)),
+				"EPUB image dedup build succeeded");
+	za = zip_open(dedup_epub, ZIP_RDONLY, &zerr);
+	if (za) {
+		struct zip_stat zst1, zst2;
+		TEST_ASSERT(zip_stat(za, "EPUB/images/img_001.png", 0, &zst1) == 0 &&
+					zip_stat(za, "EPUB/images/img_002.png", 0, &zst2) != 0,
+					"Duplicate ./pic.png and pic.png bundled only once as img_001.png");
+		zip_close(za);
+	}
+	remove(dedup_epub);
+	remove(img_md_path);
+	remove(img_png_path);
+
+	/* Item 9: Front matter stripping, HTML anchors, LaTeX tables/footnotes/URLs, Man tasks, [ref]: url */
+	Buffer exp_buf;
+	buffer_init(&exp_buf);
+	const char *exp_src =
+		"---\n"
+		"title: \"FM Title\"\n"
+		"author: \"Alice\"\n"
+		"---\n"
+		"# Alpha Section\n"
+		"See [My Ref][r1] and [Esc](https://ex.org/a%20b#c) with [^alpha].\n"
+		"\n"
+		"- [x] Checked item\n"
+		"\n"
+		"| L | C | R |\n"
+		"| :--- | :---: | ---: |\n"
+		"| a\\|b | mid | end |\n"
+		"\n"
+		"[r1]: https://ref.example\n"
+		"[^alpha]: Footnote alpha.";
+	p = exp_src;
+	r = 0;
+	while (*p) {
+		const char *nl = strchr(p, '\n');
+		size_t llen = nl ? (size_t)(nl - p) : strlen(p);
+		if (r > 0) buffer_split_line(&exp_buf, r - 1, buffer_line_len(&exp_buf, r - 1), 0);
+		buffer_replace_line(&exp_buf, r, p, llen, 0);
+		r++;
+		if (!nl) break;
+		p = nl + 1;
+	}
+
+	const char *h_path = "/tmp/mde_test_p1_item9.html";
+	const char *x_path = "/tmp/mde_test_p1_item9.xml";
+	const char *t_path = "/tmp/mde_test_p1_item9.tex";
+	const char *m_path = "/tmp/mde_test_p1_item9.1";
+	char eng[32] = {0};
+
+	TEST_ASSERT(export_document_ex(&exp_buf, EXPORT_HTML, h_path, EXPORT_ENGINE_BUILTIN, false, NULL, eng, sizeof(eng), err, sizeof(err)),
+				"HTML export item 9 succeeded");
+	char *h_txt = read_entire_file(h_path);
+	TEST_ASSERT(h_txt != NULL &&
+				strstr(h_txt, "author:") == NULL &&
+				strstr(h_txt, "<a id=\"alpha-section\"></a><h1>Alpha Section</h1>") != NULL &&
+				strstr(h_txt, "<a href=\"https://ref.example\">My Ref</a>") != NULL &&
+				strstr(h_txt, "<a href=\"r1\">") == NULL &&
+				strstr(h_txt, "[r1]") == NULL,
+				"HTML strips front matter, adds heading anchors, resolves [ref]: url, hides ref def");
+	free(h_txt);
+
+	TEST_ASSERT(export_document_ex(&exp_buf, EXPORT_XML, x_path, EXPORT_ENGINE_BUILTIN, false, NULL, eng, sizeof(eng), err, sizeof(err)),
+				"XML export item 9 succeeded");
+	char *x_txt = read_entire_file(x_path);
+	TEST_ASSERT(x_txt != NULL &&
+				strstr(x_txt, "author:") == NULL &&
+				strstr(x_txt, "<link url=\"https://ref.example\">My Ref</link>") != NULL &&
+				strstr(x_txt, "[r1]") == NULL,
+				"XML strips front matter, resolves [ref]: url, hides ref def");
+	free(x_txt);
+
+	TEST_ASSERT(export_document_ex(&exp_buf, EXPORT_LATEX, t_path, EXPORT_ENGINE_BUILTIN, false, NULL, eng, sizeof(eng), err, sizeof(err)),
+				"LaTeX export item 9 succeeded");
+	char *t_txt = read_entire_file(t_path);
+	TEST_ASSERT(t_txt != NULL &&
+				strstr(t_txt, "author:") == NULL &&
+				strstr(t_txt, "\\maketitle") != NULL &&
+				strstr(t_txt, "\\begin{tabular}{|l|c|r|}") != NULL &&
+				strstr(t_txt, "\\href{https://ex.org/a\\%20b\\#c}{Esc}") != NULL &&
+				strstr(t_txt, "\\footnotemark[1]") != NULL &&
+				strstr(t_txt, "\\footnotetext[1]{") != NULL &&
+				strstr(t_txt, "\\footnotetext[alpha]") == NULL &&
+				strstr(t_txt, "\\href{https://ref.example}{My Ref}") != NULL,
+				"LaTeX strips YAML, emits \\maketitle, table aligns, escaped URLs, numeric footnotes, ref links");
+	free(t_txt);
+
+	TEST_ASSERT(export_document_ex(&exp_buf, EXPORT_MAN, m_path, EXPORT_ENGINE_BUILTIN, false, NULL, eng, sizeof(eng), err, sizeof(err)),
+				"Man export item 9 succeeded");
+	char *m_txt = read_entire_file(m_path);
+	TEST_ASSERT(m_txt != NULL &&
+				strstr(m_txt, "[x] Checked item") != NULL &&
+				strstr(m_txt, "ref.example") != NULL &&
+				strstr(m_txt, "[r1]:") == NULL,
+				"Man keeps [x] spacing and resolves [ref]: url cleanly");
+	free(m_txt);
+
+	remove(h_path);
+	remove(x_path);
+	remove(t_path);
+	remove(m_path);
+	buffer_free(&exp_buf);
+}
+
 /** @brief Run all unit test suites and return 0 on 100% pass, 1 on any failure. */
+static void test_p1_viewport_and_tabs(void)
+{
+	printf("--- Testing P1 Soft-Wrap Scroll, Tab Widths & >1000-line Render Guard ---\n");
+
+	/* 1. Tab-aware visual widths & column conversions across tab_size 2, 4, 8 */
+	const char *tab_line = "a\tb\tc";
+	TEST_ASSERT(utf8_visual_width_tabs(tab_line, strlen(tab_line), 4) == 9,
+				"tab_size=4: 'a\\tb\\tc' -> cols 0,'\\t'->4,'b'->5,'\\t'->8,'c'->9");
+	TEST_ASSERT(utf8_visual_width_tabs(tab_line, strlen(tab_line), 2) == 5,
+				"tab_size=2: 'a\\tb\\tc' -> 1+1+1+1+1 = 5");
+	TEST_ASSERT(utf8_visual_width_tabs(tab_line, strlen(tab_line), 8) == 17,
+				"tab_size=8: 'a\\tb\\tc' -> 1+7+1+7+1 = 17");
+	TEST_ASSERT(utf8_visual_width_range_tabs(tab_line, 1, 2, 1, 4) == 3,
+				"Mid-line tab at start_col=1 with tab_size=4 has width 3");
+	TEST_ASSERT(utf8_visual_width_range_tabs(tab_line, 1, 2, 1, 8) == 7,
+				"Mid-line tab at start_col=1 with tab_size=8 has width 7");
+	TEST_ASSERT(utf8_byte_to_col_tabs(tab_line, 2, 8) == 8,
+				"byte_to_col_tabs(tab_size=8) maps byte 2 ('b') to col 8");
+	TEST_ASSERT(utf8_col_to_byte_tabs(tab_line, 8, 8) == 2,
+				"col_to_byte_tabs(tab_size=8) maps col 8 back to byte 2");
+
+	/* 2. Soft-wrap exact-width cursor placement, move_down & visual scrolling */
+	Editor ed;
+	editor_init(&ed, NULL);
+	ed.wrap_mode = WRAP_MODE_SOFT;
+	ed.view_mode = VIEW_INPLACE;
+	ed.editor_width = 17; /* gutter=7 -> content_w=10 */
+	int cw = editor_get_content_width(&ed);
+	TEST_ASSERT(cw == 10, "editor_get_content_width computes 10 for width=17");
+
+	buffer_replace_line(&ed.buffer, 0, "0123456789", 10, 0);
+	buffer_split_line(&ed.buffer, 0, 10, 0);
+	buffer_replace_line(&ed.buffer, 1, "second line", 11, 0);
+
+	TEST_ASSERT(editor_line_visual_rows(&ed, 0, cw) == 1,
+				"Exact content_w line occupies 1 visual row");
+	int sl = -1, sc = -1;
+	editor_soft_wrap_locate(&ed, 0, 10, cw, &sl, &sc);
+	TEST_ASSERT(sl == 0 && sc == 10,
+				"Cursor at EOL of exact-width line stays on subline 0 (does not jump to subline 1)");
+
+	ed.cursor_row = 0;
+	ed.cursor_col = 0;
+	editor_sync_target_col(&ed);
+	editor_move_down(&ed);
+	TEST_ASSERT(ed.cursor_row == 1 && ed.cursor_col == 0,
+				"editor_move_down on exact-width 1-row line moves to row 1 instead of col 10");
+
+	/* Long wrapped single paragraph (100 chars -> 10 visual sublines at content_w=10) */
+	char long_line[101];
+	memset(long_line, 'x', 100);
+	long_line[100] = '\0';
+	buffer_replace_line(&ed.buffer, 0, long_line, 100, 0);
+	TEST_ASSERT(editor_line_visual_rows(&ed, 0, cw) == 10,
+				"100-char line wraps into 10 visual rows at content_w=10");
+	ed.cursor_row = 0;
+	ed.cursor_col = 85; /* subline 8, sub_col 5 */
+	editor_sync_target_col(&ed);
+	editor_update_scroll(&ed, 4); /* 4-row viewport */
+	TEST_ASSERT(ed.scroll_row == 0 && ed.scroll_subline == 5,
+				"Soft-wrap viewport scrolls scroll_subline to 5 to keep subline 8 in 4-row view");
+	ed.cursor_col = 15; /* subline 1 */
+	editor_update_scroll(&ed, 4);
+	TEST_ASSERT(ed.scroll_row == 0 && ed.scroll_subline == 1,
+				"Soft-wrap viewport scrolls back up to subline 1");
+	editor_free(&ed);
+
+	/* 3. >1000-line buffer preview re-render thrashing guard (Item 14) */
+	Editor big;
+	editor_init(&big, NULL);
+	big.view_mode = VIEW_SPLIT;
+	big.editor_width = 40;
+	big.preview_width = 40;
+	for (size_t i = 0; i < 1100; ++i) {
+		if (i > 0) {
+			buffer_split_line(&big.buffer, i - 1, buffer_line_len(&big.buffer, i - 1), 0);
+		}
+		buffer_replace_line(&big.buffer, i, "Paragraph line", 14, 0);
+	}
+	big.cursor_row = 0;
+	big.scroll_row = 0;
+	editor_refresh_rendered(&big);
+	TEST_ASSERT(!big.rendered_dirty, "Initial refresh clears rendered_dirty");
+
+	for (size_t r = 0; r < 24; ++r) {
+		big.cursor_row = r;
+		editor_update_scroll(&big, 20);
+	}
+	TEST_ASSERT(!big.rendered_dirty,
+				"Moving within rows 0..24 of >1000-line doc does not thrash rendered_dirty");
+
+	/* Jump to bottom of >1000-line doc */
+	big.cursor_row = 1099;
+	editor_update_scroll(&big, 20);
+	TEST_ASSERT(big.rendered_dirty, "Jumping past lookahead margin marks rendered_dirty");
+	editor_refresh_rendered(&big);
+	TEST_ASSERT(!big.rendered_dirty, "Refresh at bottom clears rendered_dirty");
+
+	for (size_t r = 1080; r < 1100; ++r) {
+		big.cursor_row = r;
+		editor_update_scroll(&big, 20);
+	}
+	TEST_ASSERT(!big.rendered_dirty,
+				"Moving within final 25 rows of >1000-line doc does not thrash rendered_dirty");
+	editor_free(&big);
+}
+
+static void test_p1_search_and_stats(void)
+{
+	printf("--- Testing P1 Search UTF-8/Zero-Len Regex/State & UTF-8 Document Stats ---\n");
+
+	Editor ed;
+	editor_init(&ed, NULL);
+	const char *utf8_line = "caf\xC3\xA9 caf\xC3\xA9"; /* "café café" */
+	buffer_replace_line(&ed.buffer, 0, utf8_line, strlen(utf8_line), 0);
+
+	/* Forward & backward search over multi-byte UTF-8 */
+	ed.cursor_row = 0;
+	ed.cursor_col = 0;
+	TEST_ASSERT(editor_search_find_next(&ed, "caf\xC3\xA9", true),
+				"Forward UTF-8 search finds second 'café'");
+	TEST_ASSERT(ed.cursor_col == 6, "Second 'café' starts at byte offset 6");
+	TEST_ASSERT(editor_search_find_next(&ed, "caf\xC3\xA9", false),
+				"Backward UTF-8 search returns to first 'café'");
+	TEST_ASSERT(ed.cursor_col == 0, "First 'café' starts at byte offset 0");
+
+	/* Zero-length regex ('a*' on 'ééaaa' should skip zero-len matches and match 'aaa') */
+	const char *zline = "\xC3\xA9\xC3\xA9" "aaa";
+	buffer_replace_line(&ed.buffer, 0, zline, strlen(zline), 0);
+	ed.search_regex = true;
+	ed.cursor_row = 0;
+	ed.cursor_col = 0;
+	TEST_ASSERT(editor_search_find_from(&ed, "a*", 0, 0, false),
+				"Zero-length regex 'a*' advances past UTF-8 chars to match 'aaa'");
+	TEST_ASSERT(ed.search_match_col == 4 && ed.search_match_len == 3,
+				"Regex 'a*' matched 'aaa' at byte 4, len 3");
+
+	/* Always zero-length regex '^' returns false cleanly without hanging */
+	TEST_ASSERT(!editor_search_find_from(&ed, "^", 0, 0, false),
+				"Pure zero-length regex '^' returns false cleanly");
+
+	/* Post-replace clears stale search_active and search_match_len */
+	ed.search_regex = false;
+	buffer_replace_line(&ed.buffer, 0, "alpha beta", 10, 0);
+	TEST_ASSERT(editor_search_find_from(&ed, "alpha", 0, 0, false), "Found 'alpha'");
+	TEST_ASSERT(editor_replace_current_match(&ed, "gamma", 0), "Replaced 'alpha' with 'gamma'");
+	TEST_ASSERT(!ed.search_active && ed.search_match_len == 0,
+				"editor_replace_current_match clears stale search_active and search_match_len");
+
+	/* UTF-8 character counts in compute_document_stats (Item 12) */
+	const char *u = "\xC3\xA5\xC3\xA4\xC3\xB6 \xE4\xB8\xAD"; /* "åäö 中" = 5 codepoints, 4 non-space */
+	buffer_replace_line(&ed.buffer, 0, u, strlen(u), 0);
+	ed.mark_active = true;
+	ed.mark_row = 0;
+	ed.mark_col = 0;
+	ed.cursor_row = 0;
+	ed.cursor_col = strlen(u);
+
+	DocumentStats st;
+	compute_document_stats(&ed, &st);
+	TEST_ASSERT(st.total_chars == 5, "compute_document_stats counts 5 UTF-8 codepoints (not 10 bytes)");
+	TEST_ASSERT(st.total_chars_no_spaces == 4, "compute_document_stats counts 4 non-space UTF-8 chars");
+	TEST_ASSERT(st.has_selection && st.sel_chars == 5 && st.sel_chars_no_spaces == 4,
+				"compute_document_stats selection counts UTF-8 codepoints");
+
+	editor_free(&ed);
+}
+
+static void test_p2_parser_and_renderer(void)
+{
+	printf("--- Testing P2 Parser (Fences, Intraword _, Parens, UTF-8 Escape, O(N)) & Renderer ---\n");
+
+	/* 1. Fenced code block exact char, length & trailing-ws validation */
+	MdFenceState fs;
+	memset(&fs, 0, sizeof(fs));
+	MdParsedLine pl;
+
+	md_parse_line_state("~~~~c", 5, &fs, &pl);
+	TEST_ASSERT(fs.in_code_block && fs.fence_char == '~' && fs.fence_len == 4,
+				"4-tilde fence opens code block with fence_char='~', fence_len=4");
+	md_parsed_line_free(&pl);
+
+	md_parse_line_state("```", 3, &fs, &pl);
+	TEST_ASSERT(fs.in_code_block && pl.span_count == 1 && pl.spans[0].type == MD_CODE_BLOCK_LINE,
+				"Mismatched ``` does not close ~~~~ code block");
+	md_parsed_line_free(&pl);
+
+	md_parse_line_state("~~~", 3, &fs, &pl);
+	TEST_ASSERT(fs.in_code_block, "Shorter ~~~ does not close 4-tilde ~~~~ code block");
+	md_parsed_line_free(&pl);
+
+	md_parse_line_state("~~~~ info", 9, &fs, &pl);
+	TEST_ASSERT(fs.in_code_block, "Closing fence with trailing info string does not close code block");
+	md_parsed_line_free(&pl);
+
+	md_parse_line_state("~~~~   ", 7, &fs, &pl);
+	TEST_ASSERT(!fs.in_code_block && pl.spans[0].type == MD_CODE_FENCE,
+				"Matching 4-tilde fence with trailing whitespace closes code block");
+	md_parsed_line_free(&pl);
+
+	/* 2. Intraword underscore does NOT activate emphasis */
+	bool ic = false;
+	char lang[32] = {0};
+	const char *snake = "foo_bar_baz and foo__bar__baz";
+	md_parse_line(snake, strlen(snake), &ic, lang, sizeof(lang), &pl);
+	bool has_emph = false;
+	for (size_t i = 0; i < pl.span_count; ++i) {
+		if (pl.spans[i].type == MD_ITALIC_TEXT || pl.spans[i].type == MD_BOLD_TEXT) has_emph = true;
+	}
+	TEST_ASSERT(!has_emph, "Intraword snake_case underscores do not trigger emphasis");
+	md_parsed_line_free(&pl);
+
+	const char *real_emph = "use _italic_ and __bold__";
+	md_parse_line(real_emph, strlen(real_emph), &ic, lang, sizeof(lang), &pl);
+	bool found_it = false, found_bd = false;
+	for (size_t i = 0; i < pl.span_count; ++i) {
+		if (pl.spans[i].type == MD_ITALIC_TEXT) found_it = true;
+		if (pl.spans[i].type == MD_BOLD_TEXT) found_bd = true;
+	}
+	TEST_ASSERT(found_it && found_bd, "Word-boundary _italic_ and __bold__ still parse as emphasis");
+	md_parsed_line_free(&pl);
+
+	/* 3. Balanced parentheses in autolinks & inline links */
+	const char *wiki = "See (https://en.wikipedia.org/wiki/C_(programming_language)) here";
+	md_parse_line(wiki, strlen(wiki), &ic, lang, sizeof(lang), &pl);
+	bool wiki_ok = false;
+	for (size_t i = 0; i < pl.span_count; ++i) {
+		if (pl.spans[i].type == MD_AUTO_LINK) {
+			size_t slen = pl.spans[i].end - pl.spans[i].start;
+			if (slen == strlen("https://en.wikipedia.org/wiki/C_(programming_language)") &&
+				strncmp(wiki + pl.spans[i].start, "https://en.wikipedia.org/wiki/C_(programming_language)", slen) == 0) {
+				wiki_ok = true;
+			}
+		}
+	}
+	TEST_ASSERT(wiki_ok, "Autolink preserves balanced parens and stops before outer unmatched ')'");
+	md_parsed_line_free(&pl);
+
+	/* 4. Escaped UTF-8 character advances full multi-byte sequence */
+	const char *esc_u = "\\\xC3\xA9*ok*"; /* \é*ok* */
+	md_parse_line(esc_u, strlen(esc_u), &ic, lang, sizeof(lang), &pl);
+	bool esc_it = false;
+	for (size_t i = 0; i < pl.span_count; ++i) {
+		if (pl.spans[i].type == MD_ITALIC_TEXT) esc_it = true;
+	}
+	TEST_ASSERT(esc_it, "Escaped multi-byte UTF-8 char advances cleanly to following *ok*");
+	md_parsed_line_free(&pl);
+
+	/* 5. Pathological unclosed delimiters stay linear O(N) */
+	char patho[4001];
+	patho[0] = 'a'; patho[1] = ' ';
+	for (size_t i = 2; i < 4000; ++i) patho[i] = '[';
+	patho[4000] = '\0';
+	md_parse_line(patho, 4000, &ic, lang, sizeof(lang), &pl);
+	TEST_ASSERT(pl.span_count == 1 && pl.spans[0].type == MD_TEXT,
+				"4000-char unclosed '[' line parses linearly as plain text");
+	md_parsed_line_free(&pl);
+
+	/* 6. MD_TABLE_HEADER promotion */
+	md_parse_line("| ColA | ColB |", 15, &ic, lang, sizeof(lang), &pl);
+	md_promote_table_header(&pl);
+	bool has_th = false;
+	for (size_t i = 0; i < pl.span_count; ++i) {
+		if (pl.spans[i].type == MD_TABLE_HEADER) has_th = true;
+	}
+	TEST_ASSERT(has_th && md_is_table_separator("| --- | :---: |", 15),
+				"md_promote_table_header activates MD_TABLE_HEADER spans");
+	md_parsed_line_free(&pl);
+
+	/* 7. Renderer: fenced pipe lines, nested list indent 6/8, escaped \| table cells, long link wrap */
+	Buffer buf;
+	buffer_init(&buf);
+	const char *lines[] = {
+		"```",
+		"| not | a | table |",
+		"```",
+		"    - indent4",
+		"      - indent6",
+		"        - indent8",
+		"| Expr | Val |",
+		"| --- | --- |",
+		"| a \\| b | 1 |",
+		"> Prefix words before [VeryLongLinkLabelHere](https://example.com/long)"
+	};
+	for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); ++i) {
+		if (i > 0) buffer_split_line(&buf, i - 1, buffer_line_len(&buf, i - 1), 0);
+		buffer_replace_line(&buf, i, lines[i], strlen(lines[i]), 0);
+	}
+
+	RenderedDoc doc;
+	rendered_doc_init(&doc);
+	render_document(&buf, 30, &doc);
+
+	/* Line 1 inside fence is rendered as code block, NOT table */
+	size_t r1 = rendered_doc_find_line(&doc, 1);
+	TEST_ASSERT(r1 < doc.count && doc.lines[r1].chunk_count >= 1 &&
+				strstr(doc.lines[r1].chunks[0].text, "│ ") != NULL,
+				"Pipe line inside code fence renders as code block, not table");
+	TEST_ASSERT(renderer_get_cursor_vcol(&buf, &doc, 1, 0) == 2,
+				"renderer_get_cursor_vcol tracks code fence state for line 1");
+
+	/* Nested list indents 4, 6, 8 have strictly increasing visual indents */
+	int v4 = renderer_get_cursor_vcol(&buf, &doc, 3, 6);
+	int v6 = renderer_get_cursor_vcol(&buf, &doc, 4, 8);
+	int v8 = renderer_get_cursor_vcol(&buf, &doc, 5, 10);
+	TEST_ASSERT(v4 < v6 && v6 < v8,
+				"Nested list indents 4, 6, 8 produce strictly increasing preview indents");
+
+	/* Escaped \| inside table cell keeps 2 columns and unescapes to 'a | b' */
+	size_t rt = rendered_doc_find_line(&doc, 8);
+	bool found_unescaped_pipe = false;
+	for (size_t c = 0; rt < doc.count && c < doc.lines[rt].chunk_count; ++c) {
+		if (strstr(doc.lines[rt].chunks[c].text, "a | b") != NULL) found_unescaped_pipe = true;
+	}
+	TEST_ASSERT(found_unescaped_pipe, "Renderer table respects escaped \\| without splitting column");
+
+	/* Long link inside blockquote wraps onto a continuation line at narrow width 30 */
+	size_t bq_rows = 0;
+	for (size_t i = 0; i < doc.count; ++i) {
+		if (doc.lines[i].source_row == 9) bq_rows++;
+	}
+	TEST_ASSERT(bq_rows >= 2, "Long link inside blockquote wraps cleanly at narrow width");
+
+	rendered_doc_free(&doc);
+	buffer_free(&buf);
+}
+
+static void test_p2_editor_structured_ux(void)
+{
+	printf("--- Testing P2 Structured Editing, YAML Escaping & Link/TOC/Slug Edge Cases ---\n");
+
+	/* 1. Auto-wrap skips code fences, pipe tables, long URLs; adds hanging indent on lists */
+	Editor ed;
+	editor_init(&ed, NULL);
+	ed.wrap_mode = WRAP_MODE_HARD;
+	ed.wrap_col = 20;
+
+	/* Inside code fence: should NOT auto-wrap */
+	buffer_replace_line(&ed.buffer, 0, "```", 3, 0);
+	buffer_split_line(&ed.buffer, 0, 3, 0);
+	buffer_replace_line(&ed.buffer, 1, "int x = 123456789012345", 23, 0);
+	ed.cursor_row = 1;
+	ed.cursor_col = 23;
+	editor_insert_char(&ed, ";", 1);
+	TEST_ASSERT(buffer_line_count(&ed.buffer) == 2,
+				"editor_auto_wrap_line does not wrap inside fenced code block");
+
+	/* Pipe table: should NOT auto-wrap */
+	buffer_replace_line(&ed.buffer, 0, "| column one | column two |", 27, 0);
+	ed.cursor_row = 0;
+	ed.cursor_col = 27;
+	editor_insert_char(&ed, " ", 1);
+	TEST_ASSERT(buffer_line_count(&ed.buffer) == 2,
+				"editor_auto_wrap_line does not wrap pipe table row");
+
+	/* List hanging indent */
+	editor_free(&ed);
+	editor_init(&ed, NULL);
+	ed.wrap_mode = WRAP_MODE_HARD;
+	ed.wrap_col = 20;
+	buffer_replace_line(&ed.buffer, 0, "- item alpha beta gam", 21, 0);
+	ed.cursor_row = 0;
+	ed.cursor_col = 21;
+	editor_insert_char(&ed, "m", 1);
+	TEST_ASSERT(buffer_line_count(&ed.buffer) == 2 &&
+				strncmp(buffer_line(&ed.buffer, 1), "  ", 2) == 0,
+				"editor_auto_wrap_line preserves hanging indent on wrapped list item");
+
+	/* 2. Smart enter skips list continuation inside code fences and mid-bullet */
+	editor_free(&ed);
+	editor_init(&ed, NULL);
+	buffer_replace_line(&ed.buffer, 0, "```", 3, 0);
+	buffer_split_line(&ed.buffer, 0, 3, 0);
+	buffer_replace_line(&ed.buffer, 1, "- not a list", 12, 0);
+	ed.cursor_row = 1;
+	ed.cursor_col = 12;
+	editor_smart_enter(&ed);
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 2), "") == 0,
+				"editor_smart_enter does not continue list bullet inside code fence");
+
+	/* 3. Unindent removes leading tab */
+	buffer_replace_line(&ed.buffer, 0, "\tindented", 9, 0);
+	ed.cursor_row = 0;
+	ed.cursor_col = 5;
+	editor_unindent(&ed);
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 0), "indented") == 0,
+				"editor_unindent removes leading tab character");
+
+	/* 4. Cycle heading strips surplus whitespace after '#' */
+	buffer_replace_line(&ed.buffer, 0, "##   Title", 10, 0);
+	ed.cursor_row = 0;
+	ed.cursor_col = 0;
+	editor_cycle_heading(&ed, 3);
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 0), "### Title") == 0,
+				"editor_cycle_heading strips surplus spaces cleanly");
+
+	/* 5. Wrap format supports multi-line selection */
+	editor_free(&ed);
+	editor_init(&ed, NULL);
+	buffer_replace_line(&ed.buffer, 0, "first line", 10, 0);
+	buffer_split_line(&ed.buffer, 0, 10, 0);
+	buffer_replace_line(&ed.buffer, 1, "second line", 11, 0);
+	ed.mark_active = true;
+	ed.mark_row = 0;
+	ed.mark_col = 6;
+	ed.cursor_row = 1;
+	ed.cursor_col = 6;
+	editor_wrap_format(&ed, "**");
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 0), "first **line") == 0 &&
+				strcmp(buffer_line(&ed.buffer, 1), "second** line") == 0,
+				"editor_wrap_format wraps multi-line selection cleanly");
+
+	/* 6. Table jump ignores pipes inside inline code spans & code fences */
+	editor_free(&ed);
+	editor_init(&ed, NULL);
+	buffer_replace_line(&ed.buffer, 0, "  | `a|b` | next |", 18, 0);
+	ed.cursor_row = 0;
+	ed.cursor_col = 0;
+	TEST_ASSERT(editor_table_jump_cell(&ed, true) && ed.cursor_col == 4,
+				"editor_table_jump_cell from leading indent enters cell 0");
+	TEST_ASSERT(editor_table_jump_cell(&ed, true) && ed.cursor_col == 12,
+				"editor_table_jump_cell skips '|' inside inline code span `a|b`");
+
+	/* 7. Jump matching pair supports ~~~ fences and 2nd char of ** */
+	editor_free(&ed);
+	editor_init(&ed, NULL);
+	buffer_replace_line(&ed.buffer, 0, "~~~c", 4, 0);
+	buffer_split_line(&ed.buffer, 0, 4, 0);
+	buffer_replace_line(&ed.buffer, 1, "code", 4, 0);
+	buffer_split_line(&ed.buffer, 1, 4, 0);
+	buffer_replace_line(&ed.buffer, 2, "~~~", 3, 0);
+	ed.cursor_row = 0;
+	ed.cursor_col = 1; /* 2nd char of ~~~ */
+	TEST_ASSERT(editor_jump_matching_pair(&ed) && ed.cursor_row == 2,
+				"editor_jump_matching_pair jumps between ~~~ fences from 2nd char");
+
+	buffer_replace_line(&ed.buffer, 0, "a **bold** b", 12, 0);
+	ed.cursor_row = 0;
+	ed.cursor_col = 3; /* 2nd '*' of opening ** */
+	TEST_ASSERT(editor_jump_matching_pair(&ed) && ed.cursor_col == 8,
+				"editor_jump_matching_pair handles 2nd '*' of '**'");
+
+	/* 8. YAML front matter escapes quotes and backslashes */
+	editor_free(&ed);
+	editor_init(&ed, NULL);
+	EpubMetadata fm;
+	memset(&fm, 0, sizeof(fm));
+	snprintf(fm.title, sizeof(fm.title), "Say \"Hi\" \\ All");
+	TEST_ASSERT(editor_update_front_matter(&ed, &fm), "editor_update_front_matter succeeds");
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 1), "title: \"Say \\\"Hi\\\" \\\\ All\"") == 0,
+				"editor_update_front_matter escapes quotes and backslashes in YAML");
+
+	/* 9. Footnote jump ignores inline code spans & code fences */
+	editor_free(&ed);
+	editor_init(&ed, NULL);
+	buffer_replace_line(&ed.buffer, 0, "See `[^fn]` code", 16, 0);
+	buffer_split_line(&ed.buffer, 0, 16, 0);
+	buffer_replace_line(&ed.buffer, 1, "[^fn]: real def", 15, 0);
+	ed.cursor_row = 0;
+	ed.cursor_col = 6;
+	TEST_ASSERT(!editor_follow_footnote(&ed),
+				"editor_follow_footnote ignores [^fn] inside inline code span");
+
+	/* 10. TOC preserves C# title, UTF-8 non-ASCII headings, and deduplicates duplicate slugs */
+	editor_free(&ed);
+	editor_init(&ed, NULL);
+	const char *toc_doc[] = {
+		"",
+		"## C#",
+		"## \xC3\x96versikt", /* Översikt */
+		"## Notes",
+		"## Notes"
+	};
+	for (size_t i = 0; i < sizeof(toc_doc) / sizeof(toc_doc[0]); ++i) {
+		if (i > 0) buffer_split_line(&ed.buffer, i - 1, buffer_line_len(&ed.buffer, i - 1), 0);
+		buffer_replace_line(&ed.buffer, i, toc_doc[i], strlen(toc_doc[i]), 0);
+	}
+	ed.cursor_row = 0;
+	ed.cursor_col = 0;
+	TEST_ASSERT(editor_insert_toc(&ed), "editor_insert_toc succeeds on C#, UTF-8, and duplicate headings");
+	bool has_csharp = false, has_utf8_slug = false, has_dup_slug = false;
+	for (size_t r = 0; r < buffer_line_count(&ed.buffer); ++r) {
+		const char *l = buffer_line(&ed.buffer, r);
+		if (strstr(l, "[C#](") != NULL) has_csharp = true;
+		if (strstr(l, "(#\xC3\x96versikt)") != NULL) has_utf8_slug = true;
+		if (strstr(l, "(#notes-1)") != NULL) has_dup_slug = true;
+	}
+	TEST_ASSERT(has_csharp, "TOC preserves '#' in '## C#' heading title");
+	TEST_ASSERT(has_utf8_slug, "TOC preserves non-ASCII UTF-8 heading slug");
+	TEST_ASSERT(has_dup_slug, "TOC deduplicates duplicate heading slugs with -1 suffix");
+
+	editor_free(&ed);
+}
+
 int main(void)
 {
 	setlocale(LC_ALL, "");
@@ -3273,6 +4156,12 @@ int main(void)
 	test_buffer_bounds_safety();
 	test_smart_reflow_objects();
 	test_improvements_suite();
+	test_p0_hardening();
+	test_p1_exports();
+	test_p1_viewport_and_tabs();
+	test_p1_search_and_stats();
+	test_p2_parser_and_renderer();
+	test_p2_editor_structured_ux();
 
 	printf("==========================================\n");
 	printf("Test Results: %d / %d tests passed (%.1f%%)\n",

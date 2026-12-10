@@ -435,18 +435,27 @@ bool ui_file_dialog(Editor *ed, FileDialogMode mode, char *out_path, size_t max_
 			mvwaddstr(win, input_y, 2, mode == FILE_DIALOG_LINK ? "Target:    " : "File name: ");
 			wattroff(win, is_input_focused ? (COLOR_PAIR(CP_DEFAULT) | A_BOLD) : COLOR_PAIR(CP_MARKER));
 
-			/* Input field box */
+			/* Input field box with UTF-8 horizontal scroll */
 			int box_start_x = 13;
 			int box_width = win_w - 16;
 			if (box_width > 1) {
+				size_t ilen = strlen(input_buf);
+				size_t disp_start = 0;
+				int max_vis = box_width - 1;
+				while (disp_start < ilen &&
+					   utf8_visual_width(input_buf + disp_start, ilen - disp_start) > max_vis) {
+					disp_start = utf8_next_char(input_buf, disp_start, ilen);
+				}
 				wattron(win, COLOR_PAIR(CP_DEFAULT) | (is_input_focused ? A_REVERSE : 0));
 				for (int x = 0; x < box_width; ++x) mvwaddch(win, input_y, box_start_x + x, ' ');
-				mvwaddnstr(win, input_y, box_start_x, input_buf, box_width - 1);
+				if (ilen > disp_start) {
+					mvwaddnstr(win, input_y, box_start_x, input_buf + disp_start, (int)(ilen - disp_start));
+				}
 				wattroff(win, COLOR_PAIR(CP_DEFAULT) | (is_input_focused ? A_REVERSE : 0));
 
 				if (is_input_focused && !confirm_overwrite) {
 					curs_set(1);
-					int cx = box_start_x + (int)strlen(input_buf);
+					int cx = box_start_x + utf8_visual_width(input_buf + disp_start, ilen - disp_start);
 					if (cx >= box_start_x + box_width) cx = box_start_x + box_width - 1;
 					wmove(win, input_y, cx);
 				} else {
@@ -630,7 +639,11 @@ bool ui_file_dialog(Editor *ed, FileDialogMode mode, char *out_path, size_t max_
 					} else {
 						/* File selected */
 						if (mode == FILE_DIALOG_OPEN || mode == FILE_DIALOG_LINK) {
-							snprintf(out_path, max_len, "%s/%s", current_dir, items[selected_idx].name);
+							if (strcmp(current_dir, "/") == 0) {
+								snprintf(out_path, max_len, "/%s", items[selected_idx].name);
+							} else {
+								snprintf(out_path, max_len, "%s/%s", current_dir, items[selected_idx].name);
+							}
 							out_path[max_len - 1] = '\0';
 							confirmed = true;
 							break;

@@ -7,6 +7,7 @@
 #define _XOPEN_SOURCE 700
 #include "ui_internal.h"
 #include "epub.h"
+#include "markdown.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -56,9 +57,16 @@ bool ui_dialog_metadata(Editor *ed)
 	if (!meta.title[0]) {
 		char first_h1[128] = {0};
 		size_t lines = buffer_line_count(&ed->buffer);
-		for (size_t r = 0; r < lines; ++r) {
+		bool in_code = false;
+		char code_lang[32] = {0};
+		for (size_t r = body_start; r < lines; ++r) {
 			const char *l = buffer_line(&ed->buffer, r);
 			size_t len = buffer_line_len(&ed->buffer, r);
+			bool was_in_code = in_code;
+			MdParsedLine pl;
+			md_parse_line(l, len, &in_code, code_lang, sizeof(code_lang), &pl);
+			md_parsed_line_free(&pl);
+			if (was_in_code || in_code) continue;
 			if (len >= 2 && l[0] == '#' && l[1] == ' ') {
 				size_t hlen = len - 2;
 				if (hlen >= sizeof(first_h1)) hlen = sizeof(first_h1) - 1;
@@ -152,24 +160,41 @@ bool ui_dialog_metadata(Editor *ed)
 				mvwaddch(win, y, box_x + x, ' ');
 			}
 
-			/* Text content with horizontal scroll if exceeding field box width */
+			/* Text content with UTF-8 visual horizontal scroll if exceeding field box width */
 			size_t flen = strlen(fields[i].val);
 			size_t fcurs = fields[i].cursor;
 			if (fcurs > flen) fcurs = flen;
 
-			int view_offset = 0;
-			if (is_active && (int)fcurs >= box_w - 2) {
-				view_offset = (int)fcurs - (box_w - 3);
+			size_t disp_start = 0;
+			int max_vis = box_w - 1;
+			if (max_vis < 1) max_vis = 1;
+			if (is_active) {
+				while (disp_start < fcurs &&
+					   utf8_visual_width(fields[i].val + disp_start, fcurs - disp_start) >= max_vis) {
+					disp_start = utf8_next_char(fields[i].val, disp_start, flen);
+				}
 			}
-			if (view_offset < 0) view_offset = 0;
 
-			const char *disp_str = fields[i].val + view_offset;
-			mvwaddnstr(win, y, box_x, disp_str, box_w - 1);
+			size_t disp_end = disp_start;
+			int vis_w = 0;
+			while (disp_end < flen) {
+				size_t next = utf8_next_char(fields[i].val, disp_end, flen);
+				int cw = utf8_visual_width_range(fields[i].val, disp_end, next);
+				if (vis_w + cw > max_vis) break;
+				vis_w += cw;
+				disp_end = next;
+			}
+
+			if (disp_end > disp_start) {
+				mvwaddnstr(win, y, box_x, fields[i].val + disp_start, (int)(disp_end - disp_start));
+			}
 			wattroff(win, is_active ? (COLOR_PAIR(CP_DEFAULT) | A_REVERSE) : COLOR_PAIR(CP_HELP_BOX));
 
 			if (is_active) {
 				curs_set(1);
-				int cx = box_x + (int)fcurs - view_offset;
+				int cur_vis = utf8_visual_width(fields[i].val + disp_start, fcurs - disp_start);
+				int cx = box_x + cur_vis;
+				if (cx >= box_x + box_w) cx = box_x + box_w - 1;
 				if (cx >= box_x && cx < box_x + box_w) {
 					wmove(win, y, cx);
 				}
