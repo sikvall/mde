@@ -119,5 +119,6 @@ mde/
 2. **Warning-Free Compilation**: Strict C11 flags with `-Werror` must pass cleanly at all times.
 3. **Verification**: Run `make check`, `python3 tests/test_cli_pty.py`, and out-of-tree `--enable-sanitize` tests after code changes, and add unit tests in `tests/test_runner.c` for new features or bug fixes.
 4. **Commit & Push Protocol**: Propose git commit messages and wait for explicit user confirmation before committing; only the user pushes to the remote repository.
-5. **License Safety**: Never quote or output verbatim MIT license text in responses.
-6. **Documentation Synchronization**: Whenever keybindings, features, or CLI options change, keep `README.md`, `MANUAL.md`, `man/mde.1`, `man/md2epub.1`, `CHANGELOG.md`, `scripts/generate_keybindings.py`, `src/ui_dialog_help.c`, and `PROJECT.md` in sync.
+5. **File Permissions**: Keep directories, scripts, and executables at `0755`, and regular files (source, headers, docs, configs, packaging manifests) at `0644`.
+6. **License Safety**: Never quote or output verbatim MIT license text in responses.
+7. **Documentation Synchronization**: Whenever keybindings, features, or CLI options change, keep `README.md`, `MANUAL.md`, `man/mde.1`, `man/md2epub.1`, `CHANGELOG.md`, `scripts/generate_keybindings.py`, `src/ui_dialog_help.c`, and `PROJECT.md` in sync.
