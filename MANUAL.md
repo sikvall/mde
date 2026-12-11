@@ -10,7 +10,7 @@ description: "A hands-on, pedagogic manual for mde — the full-screen C11 Markd
 
 # mde User Manual & Interactive Guide
 
-Welcome to **mde** (`v0.2.2`) — a fast, full-screen terminal Markdown
+Welcome to **mde** (`v0.3.0`) — a fast, full-screen terminal Markdown
 editor written in pure C11 and `ncursesw`.
 
 > **Tip: Open this manual inside `mde`!**
@@ -43,9 +43,9 @@ Launch `mde` from the shell with an optional filename and wrap
 specification:
 
 ```bash
-mde MANUAL.md                # Open with default Hard wrap (68 cols)
+mde MANUAL.md                # Open with default Soft wrap (Reading mode; F2 to edit)
 mde -w 80 notes.md           # Start with Hard wrap at 80 columns
-mde -w soft notes.md         # Start with visual Soft wrap
+mde -w hard notes.md         # Start with Hard wrap at 68 columns
 mde --wrap=off notes.md      # Disable line wrapping completely
 mde --help                   # Print CLI usage and shortcuts
 mde --version                # Print version and build metadata
@@ -62,10 +62,11 @@ When `mde` opens, the screen is organized into four clean areas:
 - **Status Bar**: Shows view mode (`[ SPLIT ]`), filename, dirty flag
   (`[*]`), input mode (`INS` / `OVR`), wrap state (`W:68`, `W:SOFT`,
   or `W:OFF`), cursor position (`Ln`, `Col`), word count, and encoding.
-- **Bottom Shortcut Hint Rows**: Up to five Nano-style shortcut rows
-  on standard terminals ($\ge 24$ rows). Press **`F10`**, **`F12`**,
-  or **`Alt+K`** at any time to hide or show them for extra writing
-  space.
+- **Bottom Shortcut Hint Rows**: Up to five grouped, context-aware,
+  clickable Nano-style shortcut rows (`FILE`, `EDIT`, `NAV`, `MD`,
+  `MISC`, switching automatically to `READ`/`FIND` in Preview mode and
+  `SEL`/`FMT` when text is selected). Press **`F10`**, **`F12`**, or
+  **`Alt+K`** to cycle **Full (5 rows) → Compact (2 rows) → Hidden**.
 
 > **Need quick help while editing?**
 > Press **`Ctrl+G`** or **`F1`** to open the word-wrapped three-tab

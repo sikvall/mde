@@ -62,6 +62,25 @@ typedef enum {
 } WrapMode;
 
 /**
+ * @brief Bottom shortcut hint bar display modes (cycled via F10 / F12 / Alt+K).
+ */
+typedef enum {
+	HINT_BAR_HIDDEN  = 0, /**< No bottom shortcut hint rows (maximum editing area) */
+	HINT_BAR_COMPACT = 1, /**< Compact 2-row context-aware bar (FILE/EDIT or READ/FIND) */
+	HINT_BAR_FULL    = 2  /**< Full 5-row grouped context-aware bar (default) */
+} HintBarMode;
+
+/**
+ * @brief Diagnostic entry produced by the document link & anchor validator.
+ */
+typedef struct {
+	size_t row;          /**< 0-based buffer row containing the broken link */
+	size_t col;          /**< 0-based byte offset of the link on row */
+	char target[256];    /**< Raw link target or reference target */
+	char reason[128];    /**< Human-readable diagnostic reason */
+} LinkIssue;
+
+/**
  * @brief Master editor instance state.
  */
 typedef struct {
@@ -135,7 +154,9 @@ typedef struct {
 
 	bool quit_requested;         /**< Termination flag */
 	bool backup_made;            /**< True if ~ backup was created this session */
-	bool show_keybindings;       /**< Whether bottom shortcut hint rows are visible */
+	bool show_keybindings;       /**< True when hint_bar_mode != HINT_BAR_HIDDEN */
+	HintBarMode hint_bar_mode;   /**< Bottom shortcut bar mode (Full, Compact, Hidden) */
+	int theme_id;                /**< Active color theme ID (ThemeId) */
 } Editor;
 
 /**
@@ -165,7 +186,19 @@ void editor_set_status(Editor *ed, const char *fmt, ...);
 void editor_cycle_view_mode(Editor *ed);
 
 /**
- * @brief Toggle visibility of bottom shortcut hint rows (F10 / F12 / Alt+K).
+ * @brief Scan all inline and reference links in the active buffer for broken local files or missing #anchors.
+ *
+ * @param ed Pointer to Editor instance.
+ * @param out_issues Caller-supplied array to receive discovered issues (may be NULL to count only).
+ * @param max_issues Capacity of out_issues.
+ * @param out_total_links Optional output receiving total local/anchor links checked.
+ * @return Total number of broken link issues found (may exceed max_issues).
+ */
+size_t editor_validate_links(const Editor *ed, LinkIssue *out_issues,
+			     size_t max_issues, size_t *out_total_links);
+
+/**
+ * @brief Cycle bottom shortcut hint bar mode: Full (5 rows) -> Compact (2 rows) -> Hidden -> Full.
  * @param ed Pointer to Editor instance.
  */
 void editor_toggle_keybindings(Editor *ed);

@@ -35,7 +35,10 @@ PACKAGE_NAME=$(awk -F'"' '/#define[[:space:]]+MDE_APP_NAME/{print $2; exit}' "$s
 PACKAGE_VERSION=$(awk -F'"' '/#define[[:space:]]+MDE_VERSION_STRING/{print $2; exit}' "$srcdir/src/version.h")
 PACKAGE_BUGREPORT=$(awk -F'"' '/#define[[:space:]]+MDE_MAINTAINER/{print $2; exit}' "$srcdir/src/version.h")
 : "${PACKAGE_NAME:=mde}"
-: "${PACKAGE_VERSION:=0.2.2}"
+if [ -z "$PACKAGE_VERSION" ]; then
+    echo "configure: error: could not parse MDE_VERSION_STRING from $srcdir/src/version.h" >&2
+    exit 1
+fi
 
 # Default GNU installation directories
 prefix="/usr/local"

@@ -46,6 +46,11 @@ typedef enum {
 	MD_CODE_FENCE,         /**< Code block fence (``` or ~~~) */
 	MD_CODE_FENCE_LANG,    /**< Language identifier following opening fence */
 	MD_CODE_BLOCK_LINE,    /**< Code line inside a fenced block */
+	MD_CODE_KEYWORD,       /**< Highlighted keyword inside a fenced code block */
+	MD_CODE_STRING,        /**< Highlighted string literal inside a fenced code block */
+	MD_CODE_COMMENT,       /**< Highlighted comment inside a fenced code block */
+	MD_CODE_NUMBER,        /**< Highlighted numeric literal inside a fenced code block */
+	MD_CODE_TYPE,          /**< Highlighted type / directive / key inside a fenced code block */
 	MD_HRULE,              /**< Horizontal rule (---, ***, ___) */
 	MD_TABLE_BORDER,       /**< Table vertical pipe '|' */
 	MD_TABLE_HEADER,       /**< Table header text */

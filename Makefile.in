@@ -53,6 +53,8 @@ TEST_DIR        := $(srcdir)/tests
 MAN_DIR         := $(srcdir)/man
 BIN_DIR         := bin
 OBJ_DIR         := obj
+LICENSE_FILE    := $(if $(wildcard $(srcdir)/LICENSE),$(srcdir)/LICENSE,$(srcdir)/LICENSE.md)
+LICENSE_NAME    := $(notdir $(LICENSE_FILE))
 
 VERSION         := $(PACKAGE_VERSION)
 
@@ -110,7 +112,7 @@ install: $(TARGET) $(MD2EPUB_TARGET)
 	$(INSTALL_DATA) $(srcdir)/README.md $(DESTDIR)$(docdir)/README.md
 	$(INSTALL_DATA) $(srcdir)/MANUAL.md $(DESTDIR)$(docdir)/MANUAL.md
 	$(INSTALL_DATA) $(srcdir)/CHANGELOG.md $(DESTDIR)$(docdir)/CHANGELOG.md
-	$(INSTALL_DATA) $(srcdir)/LICENSE.md $(DESTDIR)$(docdir)/LICENSE.md
+	$(INSTALL_DATA) $(LICENSE_FILE) $(DESTDIR)$(docdir)/$(LICENSE_NAME)
 
 install-strip: install
 	$(STRIP) $(DESTDIR)$(bindir)/mde
@@ -119,7 +121,7 @@ install-strip: install
 uninstall:
 	rm -f $(DESTDIR)$(bindir)/mde $(DESTDIR)$(bindir)/md2epub
 	rm -f $(DESTDIR)$(man1dir)/mde.1 $(DESTDIR)$(man1dir)/md2epub.1
-	rm -f $(DESTDIR)$(docdir)/README.md $(DESTDIR)$(docdir)/MANUAL.md $(DESTDIR)$(docdir)/CHANGELOG.md $(DESTDIR)$(docdir)/LICENSE.md
+	rm -f $(DESTDIR)$(docdir)/README.md $(DESTDIR)$(docdir)/MANUAL.md $(DESTDIR)$(docdir)/CHANGELOG.md $(DESTDIR)$(docdir)/LICENSE $(DESTDIR)$(docdir)/LICENSE.md
 	-rmdir $(DESTDIR)$(docdir) 2>/dev/null || true
 
 mostlyclean:
@@ -141,16 +143,17 @@ Makefile: $(srcdir)/Makefile.in config.status
 	./config.status
 
 DIST_NAME := $(PACKAGE_NAME)-$(PACKAGE_VERSION)
+DIST_STAGE := $(BIN_DIR)/.dist-staging
 dist:
-	rm -rf $(DIST_NAME) $(DIST_NAME).tar.gz
-	mkdir -p $(DIST_NAME)
+	rm -rf $(DIST_STAGE) $(DIST_NAME).tar.gz
+	mkdir -p $(DIST_STAGE)/$(DIST_NAME)
 	cp -p $(srcdir)/configure $(srcdir)/Makefile.in $(srcdir)/README.md $(srcdir)/MANUAL.md \
-	      $(srcdir)/CHANGELOG.md $(srcdir)/LICENSE.md $(srcdir)/PROJECT.md \
-	      $(DIST_NAME)/
-	cp -Rp $(srcdir)/src $(srcdir)/tests $(srcdir)/man $(srcdir)/examples $(srcdir)/scripts $(srcdir)/packaging $(DIST_NAME)/
-	find $(DIST_NAME) \( -name '#*#' -o -name '*~' -o -name '*.o' -o -name '*.d' -o -name '__pycache__' \) -exec rm -rf {} +
-	tar -czf $(DIST_NAME).tar.gz $(DIST_NAME)
-	rm -rf $(DIST_NAME)
+	      $(srcdir)/CHANGELOG.md $(LICENSE_FILE) $(srcdir)/PROJECT.md \
+	      $(DIST_STAGE)/$(DIST_NAME)/
+	cp -Rp $(srcdir)/src $(srcdir)/tests $(srcdir)/man $(srcdir)/examples $(srcdir)/scripts $(srcdir)/packaging $(DIST_STAGE)/$(DIST_NAME)/
+	find $(DIST_STAGE)/$(DIST_NAME) \( -name '#*#' -o -name '*~' -o -name '*.o' -o -name '*.d' -o -name '__pycache__' \) -exec rm -rf {} +
+	tar -C $(DIST_STAGE) -czf $(DIST_NAME).tar.gz $(DIST_NAME)
+	rm -rf $(DIST_STAGE)
 
 PKG_ENV := SRCDIR="$(srcdir)" BUILDDIR="." BIN_DIR="$(BIN_DIR)" VERSION="$(VERSION)" MDE_STRIP="$(STRIP)" MDE_GZIP="$(GZIP)"
 
@@ -172,7 +175,7 @@ alpine: dist
 pkg-tarball: $(TARGET) $(MD2EPUB_TARGET)
 	$(PKG_ENV) $(srcdir)/scripts/build_packages.sh --target tarball
 
-release: $(TARGET) $(MD2EPUB_TARGET)
+release: all dist
 	$(PKG_ENV) $(srcdir)/scripts/build_packages.sh --target release
 
 packages: all dist

@@ -16,6 +16,7 @@
 | **NixOS / Nix** | Nix derivation | `packaging/nix/default.nix` | `nix-build -E 'with import <nixpkgs> {}; callPackage ./packaging/nix/default.nix {}'` |
 | **Snap (Ubuntu / cross-distro)** | `.snap` | `packaging/snap/snapcraft.yaml` | `snapcraft` (from `packaging/snap/` or repo root) |
 | **Generic Linux (any distro)** | `.tar.gz` | `scripts/build_packages.sh` | `make pkg-tarball` |
+| **GitHub Release Bundle** | `mde-<ver>/` folder | `scripts/build_packages.sh` | `make release` |
 
 ---
 

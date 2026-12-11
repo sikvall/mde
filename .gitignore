@@ -5,6 +5,7 @@ obj/
 /config.status
 mde-*.tar.gz
 mde-*.tgz
+mde-[0-9]*/
 *.epub
 *.tex
 *.aux

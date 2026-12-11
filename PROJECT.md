@@ -1,6 +1,6 @@
 # mde — Project Overview & Developer Guide
 
-> Current release: **v0.2.2** (2026-12-10) — pure C11 codebase compiling warning-free with `gcc`, `ncursesw`, and `libzip`.
+> Current release: **v0.3.0** (2026-12-11) — pure C11 codebase compiling warning-free with `gcc`, `ncursesw`, and `libzip`.
 > See [`CHANGELOG.md`](CHANGELOG.md) for release history and [`PLAN.md`](PLAN.md) for prioritized upcoming work.
 
 ---
@@ -12,7 +12,7 @@
 - **Author / owner:** Täpp Anders Sikvall
 - **Repository:** `git@github.com:sikvall/mde.git` (branch `main`)
 - **License:** MIT
-- **Version:** `0.2.2` (single source of truth: `src/version.h`)
+- **Version:** `0.3.0` (single source of truth: `src/version.h`)
 - **Platform:** Linux/Unix terminals (including WSL)
 
 ### Core Product Tenets
@@ -61,7 +61,7 @@ mde/
 ├── Makefile.in               # Build, check, install, dist, and packaging template
 ├── README.md                 # User documentation and keybindings guide
 ├── MANUAL.md                 # Interactive user manual (installed to $(docdir))
-├── CHANGELOG.md              # Release history (0.1.0 to 0.2.2)
+├── CHANGELOG.md              # Release history (0.1.0 to 0.3.0)
 ├── PLAN.md                   # Prioritized future roadmap and open tasks
 ├── PROJECT.md                # Architecture overview and developer guide
 ├── LICENSE.md                # Software license

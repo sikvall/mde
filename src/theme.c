@@ -3,8 +3,298 @@
  * @brief Implementation of color themes, syntax highlighting palettes, and visual styles.
  */
 
+#define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 #define _XOPEN_SOURCE_EXTENDED 1
 #include "theme.h"
+#include <strings.h>
+
+static ThemeId g_current_theme = THEME_DEFAULT;
+static bool g_colors_initialized = false;
+
+static const char *const s_theme_names[THEME_COUNT] = {
+	"default",
+	"solarized-dark",
+	"solarized-light",
+	"nord",
+	"gruvbox",
+	"high-contrast"
+};
+
+static const char *const s_theme_display[THEME_COUNT] = {
+	"Default",
+	"Solarized Dark",
+	"Solarized Light",
+	"Nord",
+	"Gruvbox Dark",
+	"High Contrast"
+};
+
+const char *theme_name(ThemeId id)
+{
+	if (id < 0 || id >= THEME_COUNT) return s_theme_names[THEME_DEFAULT];
+	return s_theme_names[id];
+}
+
+const char *theme_display_name(ThemeId id)
+{
+	if (id < 0 || id >= THEME_COUNT) return s_theme_display[THEME_DEFAULT];
+	return s_theme_display[id];
+}
+
+bool theme_parse_name(const char *name, ThemeId *out_id)
+{
+	if (!name || !name[0] || !out_id) return false;
+	for (int i = 0; i < THEME_COUNT; ++i) {
+		if (strcasecmp(name, s_theme_names[i]) == 0 ||
+		    strcasecmp(name, s_theme_display[i]) == 0) {
+			*out_id = (ThemeId)i;
+			return true;
+		}
+	}
+	return false;
+}
+
+ThemeId theme_get_current(void)
+{
+	return g_current_theme;
+}
+
+typedef struct {
+	short def_fg, def_bg;
+	short h1, h2, h3, h4, h5, h6;
+	short marker, marker_act;
+	short bold, italic, bold_italic, strike;
+	short code_fg, code_bg, cblk_fg, cblk_bg;
+	short quote, link, url;
+	short task_u, task_c, hrule;
+	short lnum, lnum_cur, gutter;
+	short ruler_fg, ruler_bg, ruler_cur_fg, ruler_cur_bg, ruler_lim;
+	short bar_fg, bar_bg, bar_acc, bar_dirty;
+	short smatch_fg, smatch_bg, scur_fg, scur_bg;
+	short divider;
+	short help_fg, help_bg, help_key;
+	short dlg_fg, dlg_bg;
+	short kw, str, cmt, num, typ;
+} ThemePalette256;
+
+static const ThemePalette256 s_palettes[THEME_COUNT] = {
+	/* THEME_DEFAULT */
+	{
+		-1, -1,
+		81, 221, 114, 211, 141, 180,
+		244, 81,
+		255, 223, 229, 242,
+		115, 236, 250, 235,
+		247, 75, 242,
+		214, 48, 67,
+		240, 220, 220,
+		241, 234, 220, 236, 203,
+		254, 237, 81, 203,
+		16, 221, 16, 48,
+		239,
+		253, 236, 81,
+		255, 238,
+		81, 114, 244, 214, 141
+	},
+	/* THEME_SOLARIZED_DARK */
+	{
+		246, -1,
+		33, 136, 64, 166, 125, 37,
+		240, 37,
+		254, 136, 166, 240,
+		37, 235, 246, 235,
+		244, 33, 241,
+		136, 64, 240,
+		239, 136, 136,
+		241, 234, 136, 235, 160,
+		254, 235, 37, 160,
+		16, 136, 16, 64,
+		238,
+		252, 235, 37,
+		254, 236,
+		64, 37, 240, 125, 136
+	},
+	/* THEME_SOLARIZED_LIGHT */
+	{
+		240, -1,
+		33, 136, 64, 166, 125, 37,
+		245, 33,
+		235, 136, 166, 246,
+		37, 254, 238, 254,
+		244, 33, 246,
+		166, 64, 246,
+		246, 166, 166,
+		244, 254, 166, 253, 160,
+		235, 253, 33, 160,
+		16, 221, 16, 114,
+		250,
+		235, 254, 33,
+		235, 253,
+		64, 37, 245, 125, 136
+	},
+	/* THEME_NORD */
+	{
+		253, -1,
+		110, 109, 108, 174, 139, 179,
+		243, 110,
+		255, 179, 223, 243,
+		109, 236, 252, 236,
+		248, 110, 243,
+		179, 108, 67,
+		241, 110, 110,
+		243, 235, 110, 237, 174,
+		255, 237, 110, 174,
+		16, 179, 16, 108,
+		239,
+		254, 236, 110,
+		255, 237,
+		110, 108, 243, 139, 109
+	},
+	/* THEME_GRUVBOX */
+	{
+		223, -1,
+		214, 142, 108, 175, 167, 109,
+		243, 214,
+		229, 214, 223, 243,
+		142, 236, 223, 235,
+		246, 109, 243,
+		214, 142, 243,
+		241, 214, 214,
+		243, 235, 214, 237, 167,
+		223, 237, 214, 167,
+		16, 214, 16, 142,
+		239,
+		223, 236, 214,
+		229, 237,
+		167, 142, 244, 175, 214
+	},
+	/* THEME_HIGH_CONTRAST */
+	{
+		15, -1,
+		51, 226, 46, 201, 39, 208,
+		248, 51,
+		15, 226, 226, 246,
+		46, 16, 15, 16,
+		51, 39, 248,
+		226, 46, 51,
+		248, 226, 226,
+		250, 16, 226, 16, 196,
+		16, 15, 21, 196,
+		16, 226, 16, 46,
+		250,
+		15, 16, 51,
+		15, 16,
+		51, 46, 248, 201, 226
+	}
+};
+
+static void apply_palette_256(const ThemePalette256 *p)
+{
+	init_pair(CP_DEFAULT,           p->def_fg,      p->def_bg);
+	init_pair(CP_HEADER1,           p->h1,          p->def_bg);
+	init_pair(CP_HEADER2,           p->h2,          p->def_bg);
+	init_pair(CP_HEADER3,           p->h3,          p->def_bg);
+	init_pair(CP_HEADER4,           p->h4,          p->def_bg);
+	init_pair(CP_HEADER5,           p->h5,          p->def_bg);
+	init_pair(CP_HEADER6,           p->h6,          p->def_bg);
+	init_pair(CP_MARKER,            p->marker,      p->def_bg);
+	init_pair(CP_MARKER_ACTIVE,     p->marker_act,  p->def_bg);
+	init_pair(CP_BOLD,              p->bold,        p->def_bg);
+	init_pair(CP_ITALIC,            p->italic,      p->def_bg);
+	init_pair(CP_BOLD_ITALIC,       p->bold_italic, p->def_bg);
+	init_pair(CP_STRIKE,            p->strike,      p->def_bg);
+	init_pair(CP_CODE,              p->code_fg,     p->code_bg);
+	init_pair(CP_CODE_BLOCK,        p->cblk_fg,     p->cblk_bg);
+	init_pair(CP_BLOCKQUOTE,        p->quote,       p->def_bg);
+	init_pair(CP_LINK,              p->link,        p->def_bg);
+	init_pair(CP_URL,               p->url,         p->def_bg);
+	init_pair(CP_TASK_UNCHECKED,    p->task_u,      p->def_bg);
+	init_pair(CP_TASK_CHECKED,      p->task_c,      p->def_bg);
+	init_pair(CP_HRULE,             p->hrule,       p->def_bg);
+	init_pair(CP_LINE_NUM,          p->lnum,        p->def_bg);
+	init_pair(CP_LINE_NUM_CUR,      p->lnum_cur,    p->def_bg);
+	init_pair(CP_GUTTER_MARKER,     p->gutter,      p->def_bg);
+	init_pair(CP_RULER,             p->ruler_fg,    p->ruler_bg);
+	init_pair(CP_RULER_CURSOR,      p->ruler_cur_fg, p->ruler_cur_bg);
+	init_pair(CP_RULER_LIMIT,       p->ruler_lim,   p->ruler_bg);
+	init_pair(CP_STATUS_BAR,        p->bar_fg,      p->bar_bg);
+	init_pair(CP_STATUS_BAR_ACCENT, p->bar_acc,     p->bar_bg);
+	init_pair(CP_STATUS_BAR_DIRTY,  p->bar_dirty,   p->bar_bg);
+	init_pair(CP_SEARCH_MATCH,      p->smatch_fg,   p->smatch_bg);
+	init_pair(CP_SEARCH_CUR,        p->scur_fg,     p->scur_bg);
+	init_pair(CP_DIVIDER,           p->divider,     p->def_bg);
+	init_pair(CP_HELP_BOX,          p->help_fg,     p->help_bg);
+	init_pair(CP_HELP_KEY,          p->help_key,    p->help_bg);
+	init_pair(CP_DIALOG_BOX,        p->dlg_fg,      p->dlg_bg);
+	init_pair(CP_CODE_KEYWORD,      p->kw,          p->cblk_bg);
+	init_pair(CP_CODE_STRING,       p->str,         p->cblk_bg);
+	init_pair(CP_CODE_COMMENT,      p->cmt,         p->cblk_bg);
+	init_pair(CP_CODE_NUMBER,       p->num,         p->cblk_bg);
+	init_pair(CP_CODE_TYPE,         p->typ,         p->cblk_bg);
+}
+
+static void apply_palette_16(ThemeId id)
+{
+	short bar_fg = (id == THEME_HIGH_CONTRAST) ? COLOR_BLACK : COLOR_BLACK;
+	short bar_bg = COLOR_WHITE;
+	short h1 = (id == THEME_GRUVBOX) ? COLOR_YELLOW : COLOR_CYAN;
+
+	init_pair(CP_DEFAULT,           -1,            -1);
+	init_pair(CP_HEADER1,           h1,            -1);
+	init_pair(CP_HEADER2,           COLOR_YELLOW,  -1);
+	init_pair(CP_HEADER3,           COLOR_GREEN,   -1);
+	init_pair(CP_HEADER4,           COLOR_MAGENTA, -1);
+	init_pair(CP_HEADER5,           COLOR_BLUE,    -1);
+	init_pair(CP_HEADER6,           COLOR_WHITE,   -1);
+	init_pair(CP_MARKER,            COLOR_BLACK,   -1);
+	init_pair(CP_MARKER_ACTIVE,     COLOR_CYAN,    -1);
+	init_pair(CP_BOLD,              COLOR_WHITE,   -1);
+	init_pair(CP_ITALIC,            COLOR_YELLOW,  -1);
+	init_pair(CP_BOLD_ITALIC,       COLOR_YELLOW,  -1);
+	init_pair(CP_STRIKE,            COLOR_WHITE,   -1);
+	init_pair(CP_CODE,              COLOR_GREEN,   -1);
+	init_pair(CP_CODE_BLOCK,        COLOR_WHITE,   -1);
+	init_pair(CP_BLOCKQUOTE,        COLOR_CYAN,    -1);
+	init_pair(CP_LINK,              COLOR_BLUE,    -1);
+	init_pair(CP_URL,               COLOR_BLACK,   -1);
+	init_pair(CP_TASK_UNCHECKED,    COLOR_YELLOW,  -1);
+	init_pair(CP_TASK_CHECKED,      COLOR_GREEN,   -1);
+	init_pair(CP_HRULE,             COLOR_CYAN,    -1);
+	init_pair(CP_LINE_NUM,          COLOR_WHITE,   -1);
+	init_pair(CP_LINE_NUM_CUR,      COLOR_YELLOW,  -1);
+	init_pair(CP_GUTTER_MARKER,     COLOR_YELLOW,  -1);
+	init_pair(CP_RULER,             COLOR_WHITE,   -1);
+	init_pair(CP_RULER_CURSOR,      COLOR_YELLOW,  -1);
+	init_pair(CP_RULER_LIMIT,       COLOR_RED,     -1);
+	init_pair(CP_STATUS_BAR,        bar_fg,        bar_bg);
+	init_pair(CP_STATUS_BAR_ACCENT, COLOR_BLUE,    bar_bg);
+	init_pair(CP_STATUS_BAR_DIRTY,  COLOR_RED,     bar_bg);
+	init_pair(CP_SEARCH_MATCH,      COLOR_BLACK,   COLOR_YELLOW);
+	init_pair(CP_SEARCH_CUR,        COLOR_BLACK,   COLOR_GREEN);
+	init_pair(CP_DIVIDER,           COLOR_WHITE,   -1);
+	init_pair(CP_HELP_BOX,          COLOR_WHITE,   COLOR_BLUE);
+	init_pair(CP_HELP_KEY,          COLOR_YELLOW,  COLOR_BLUE);
+	init_pair(CP_DIALOG_BOX,        COLOR_WHITE,   COLOR_BLUE);
+	init_pair(CP_CODE_KEYWORD,      COLOR_CYAN,    -1);
+	init_pair(CP_CODE_STRING,       COLOR_GREEN,   -1);
+	init_pair(CP_CODE_COMMENT,      COLOR_WHITE,   -1);
+	init_pair(CP_CODE_NUMBER,       COLOR_YELLOW,  -1);
+	init_pair(CP_CODE_TYPE,         COLOR_MAGENTA, -1);
+}
+
+void theme_apply(ThemeId id)
+{
+	if (id < 0 || id >= THEME_COUNT) id = THEME_DEFAULT;
+	g_current_theme = id;
+	if (!g_colors_initialized || !has_colors()) return;
+
+	if (COLORS >= 256) {
+		apply_palette_256(&s_palettes[id]);
+	} else {
+		apply_palette_16(id);
+	}
+}
 
 /**
  * @brief Initialize 256-color (or 8/16-color fallback) ncurses color pairs.
@@ -15,84 +305,8 @@ void theme_init(void)
 
 	start_color();
 	use_default_colors();
-
-	if (COLORS >= 256) {
-		/* Modern 256-color palette */
-		init_pair(CP_DEFAULT,           -1,  -1);
-		init_pair(CP_HEADER1,           81,  -1); /* Bright Cyan */
-		init_pair(CP_HEADER2,          221,  -1); /* Warm Gold/Yellow */
-		init_pair(CP_HEADER3,          114,  -1); /* Soft Green */
-		init_pair(CP_HEADER4,          211,  -1); /* Salmon Pink */
-		init_pair(CP_HEADER5,          141,  -1); /* Purple */
-		init_pair(CP_HEADER6,          180,  -1); /* Tan */
-		init_pair(CP_MARKER,           244,  -1); /* Muted Dim Gray for inactive markers */
-		init_pair(CP_MARKER_ACTIVE,     81,  -1); /* Bright Cyan/Accent for active line markers */
-		init_pair(CP_BOLD,             255,  -1); /* Pure White */
-		init_pair(CP_ITALIC,           223,  -1); /* Light Wheat */
-		init_pair(CP_BOLD_ITALIC,      229,  -1); /* Light Gold */
-		init_pair(CP_STRIKE,           242,  -1); /* Strikethrough dim */
-		init_pair(CP_CODE,             115, 236); /* Green on dark gray */
-		init_pair(CP_CODE_BLOCK,       250, 235); /* Gray on very dark gray */
-		init_pair(CP_BLOCKQUOTE,       247,  -1); /* Light gray */
-		init_pair(CP_LINK,              75,  -1); /* Sky blue */
-		init_pair(CP_URL,              242,  -1); /* Dim URL */
-		init_pair(CP_TASK_UNCHECKED,   214,  -1); /* Orange/Yellow [ ] */
-		init_pair(CP_TASK_CHECKED,      48,  -1); /* Bright Spring Green [x] */
-		init_pair(CP_HRULE,             67,  -1); /* Steel Blue */
-		init_pair(CP_LINE_NUM,         240,  -1); /* Dark Gray */
-		init_pair(CP_LINE_NUM_CUR,     220,  -1); /* Bright Yellow for active line */
-		init_pair(CP_GUTTER_MARKER,    220,  -1); /* Bright Yellow pointer (▶) */
-		init_pair(CP_RULER,            241, 234); /* Ruler numbers and ticks */
-		init_pair(CP_RULER_CURSOR,     220, 236); /* Column cursor marker (▼) */
-		init_pair(CP_RULER_LIMIT,      203, 234); /* Auto line break column guide tick */
-		init_pair(CP_STATUS_BAR,       254, 237); /* White on Slate */
-		init_pair(CP_STATUS_BAR_ACCENT, 81, 237); /* Cyan on Slate */
-		init_pair(CP_STATUS_BAR_DIRTY, 203, 237); /* Coral Red on Slate */
-		init_pair(CP_SEARCH_MATCH,      16, 221); /* Black on Gold */
-		init_pair(CP_SEARCH_CUR,        16,  48); /* Black on Spring Green */
-		init_pair(CP_DIVIDER,          239,  -1); /* Subtle divider gray */
-		init_pair(CP_HELP_BOX,         253, 236); /* Help popup */
-		init_pair(CP_HELP_KEY,          81, 236); /* Cyan keys */
-		init_pair(CP_DIALOG_BOX,       255, 238); /* Dialog */
-	} else {
-		/* Standard 8/16 color fallback */
-		init_pair(CP_DEFAULT,           -1,            -1);
-		init_pair(CP_HEADER1,           COLOR_CYAN,    -1);
-		init_pair(CP_HEADER2,           COLOR_YELLOW,  -1);
-		init_pair(CP_HEADER3,           COLOR_GREEN,   -1);
-		init_pair(CP_HEADER4,           COLOR_MAGENTA, -1);
-		init_pair(CP_HEADER5,           COLOR_BLUE,    -1);
-		init_pair(CP_HEADER6,           COLOR_WHITE,   -1);
-		init_pair(CP_MARKER,            COLOR_BLACK,   -1);
-		init_pair(CP_MARKER_ACTIVE,     COLOR_CYAN,    -1);
-		init_pair(CP_BOLD,              COLOR_WHITE,   -1);
-		init_pair(CP_ITALIC,            COLOR_YELLOW,  -1);
-		init_pair(CP_BOLD_ITALIC,       COLOR_YELLOW,  -1);
-		init_pair(CP_STRIKE,            COLOR_WHITE,   -1);
-		init_pair(CP_CODE,              COLOR_GREEN,   -1);
-		init_pair(CP_CODE_BLOCK,        COLOR_WHITE,   -1);
-		init_pair(CP_BLOCKQUOTE,        COLOR_CYAN,    -1);
-		init_pair(CP_LINK,              COLOR_BLUE,    -1);
-		init_pair(CP_URL,               COLOR_BLACK,   -1);
-		init_pair(CP_TASK_UNCHECKED,    COLOR_YELLOW,  -1);
-		init_pair(CP_TASK_CHECKED,      COLOR_GREEN,   -1);
-		init_pair(CP_HRULE,             COLOR_CYAN,    -1);
-		init_pair(CP_LINE_NUM,          COLOR_WHITE,   -1);
-		init_pair(CP_LINE_NUM_CUR,      COLOR_YELLOW,  -1);
-		init_pair(CP_GUTTER_MARKER,     COLOR_YELLOW,  -1);
-		init_pair(CP_RULER,             COLOR_WHITE,   -1);
-		init_pair(CP_RULER_CURSOR,      COLOR_YELLOW,  -1);
-		init_pair(CP_RULER_LIMIT,       COLOR_RED,     -1);
-		init_pair(CP_STATUS_BAR,        COLOR_BLACK,   COLOR_WHITE);
-		init_pair(CP_STATUS_BAR_ACCENT, COLOR_BLUE,    COLOR_WHITE);
-		init_pair(CP_STATUS_BAR_DIRTY,  COLOR_RED,     COLOR_WHITE);
-		init_pair(CP_SEARCH_MATCH,      COLOR_BLACK,   COLOR_YELLOW);
-		init_pair(CP_SEARCH_CUR,        COLOR_BLACK,   COLOR_GREEN);
-		init_pair(CP_DIVIDER,           COLOR_WHITE,   -1);
-		init_pair(CP_HELP_BOX,          COLOR_WHITE,   COLOR_BLUE);
-		init_pair(CP_HELP_KEY,          COLOR_YELLOW,  COLOR_BLUE);
-		init_pair(CP_DIALOG_BOX,        COLOR_WHITE,   COLOR_BLUE);
-	}
+	g_colors_initialized = true;
+	theme_apply(g_current_theme);
 }
 
 /**
@@ -150,6 +364,16 @@ attr_t theme_token_attr(MdTokenType type, bool is_active_line)
 		return COLOR_PAIR(CP_HEADER3) | A_BOLD;
 	case MD_CODE_BLOCK_LINE:
 		return COLOR_PAIR(CP_CODE_BLOCK);
+	case MD_CODE_KEYWORD:
+		return COLOR_PAIR(CP_CODE_KEYWORD) | A_BOLD;
+	case MD_CODE_STRING:
+		return COLOR_PAIR(CP_CODE_STRING);
+	case MD_CODE_COMMENT:
+		return COLOR_PAIR(CP_CODE_COMMENT) | A_DIM;
+	case MD_CODE_NUMBER:
+		return COLOR_PAIR(CP_CODE_NUMBER);
+	case MD_CODE_TYPE:
+		return COLOR_PAIR(CP_CODE_TYPE);
 
 	case MD_HRULE:
 		return COLOR_PAIR(CP_HRULE) | A_BOLD;

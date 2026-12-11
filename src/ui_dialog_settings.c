@@ -8,6 +8,7 @@
 #define _XOPEN_SOURCE_EXTENDED 1
 #include "ui_internal.h"
 #include "editor.h"
+#include "theme.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,10 +20,24 @@ enum {
 	SET_TAB_SIZE,
 	SET_MAKE_BACKUP,
 	SET_SHOW_HINTS,
+	SET_THEME,
 	SET_SEARCH_CASE,
 	SET_SEARCH_REGEX,
 	SET_COUNT
 };
+
+static const char *hint_mode_label(HintBarMode mode)
+{
+	switch (mode) {
+	case HINT_BAR_COMPACT:
+		return "Compact (2 rows)";
+	case HINT_BAR_HIDDEN:
+		return "Hidden";
+	case HINT_BAR_FULL:
+	default:
+		return "Full (5 rows)";
+	}
+}
 
 static const char *wrap_mode_label(WrapMode mode)
 {
@@ -45,7 +60,7 @@ bool ui_dialog_settings(Editor *ed)
 
 	int rows, cols;
 	getmaxyx(stdscr, rows, cols);
-	int box_h = 17;
+	int box_h = 18;
 	int box_w = 60;
 	if (box_h > rows - 2)
 		box_h = rows - 2;
@@ -68,7 +83,9 @@ bool ui_dialog_settings(Editor *ed)
 	int wrap_col = ed->wrap_col;
 	int tab_size = ed->tab_size;
 	bool make_backup = ed->make_backup;
-	bool show_hints = ed->show_keybindings;
+	HintBarMode hint_mode = ed->show_keybindings ? ed->hint_bar_mode : HINT_BAR_HIDDEN;
+	int theme_id = ed->theme_id;
+	int orig_theme_id = ed->theme_id;
 	bool search_case = ed->search_case_sensitive;
 	bool search_regex = ed->search_regex;
 
@@ -99,6 +116,7 @@ bool ui_dialog_settings(Editor *ed)
 			"Tab / Indent Size",
 			"Tilde Backup (~)",
 			"Shortcut Hint Rows",
+			"Color Theme",
 			"Search Case-Sensitive",
 			"Search Regex (ERE)"
 		};
@@ -123,7 +141,10 @@ bool ui_dialog_settings(Editor *ed)
 				snprintf(val_buf, sizeof(val_buf), "< %s >", make_backup ? "Enabled" : "Disabled");
 				break;
 			case SET_SHOW_HINTS:
-				snprintf(val_buf, sizeof(val_buf), "< %s >", show_hints ? "Visible" : "Hidden");
+				snprintf(val_buf, sizeof(val_buf), "< %s >", hint_mode_label(hint_mode));
+				break;
+			case SET_THEME:
+				snprintf(val_buf, sizeof(val_buf), "< %s >", theme_display_name((ThemeId)theme_id));
 				break;
 			case SET_SEARCH_CASE:
 				snprintf(val_buf, sizeof(val_buf), "< %s >", search_case ? "Case-Sensitive" : "Ignore Case");
@@ -177,7 +198,7 @@ bool ui_dialog_settings(Editor *ed)
 			erase();
 			ui_draw(ed);
 			getmaxyx(stdscr, rows, cols);
-			box_h = 17;
+			box_h = 18;
 			box_w = 60;
 			if (box_h > rows - 2) box_h = rows - 2;
 			if (box_w > cols - 2) box_w = cols - 2;
@@ -197,6 +218,9 @@ bool ui_dialog_settings(Editor *ed)
 		err_msg[0] = '\0';
 
 		if (ch == 27 || ch == CTRL_KEY('c') || ch == 'q' || ch == 'Q') {
+			if (theme_id != orig_theme_id) {
+				theme_apply((ThemeId)orig_theme_id);
+			}
 			break;
 		} else if (ch == '\n' || ch == '\r' || ch == CTRL_KEY('s')) {
 			int parsed_col = 0;
@@ -209,17 +233,21 @@ bool ui_dialog_settings(Editor *ed)
 			ed->wrap_col = parsed_col;
 			ed->tab_size = tab_size;
 			ed->make_backup = make_backup;
-			ed->show_keybindings = show_hints;
+			ed->hint_bar_mode = hint_mode;
+			ed->show_keybindings = (hint_mode != HINT_BAR_HIDDEN);
+			ed->theme_id = theme_id;
+			theme_apply((ThemeId)ed->theme_id);
 			ed->search_case_sensitive = search_case;
 			ed->search_regex = search_regex;
 			if (ed->wrap_mode == WRAP_MODE_SOFT)
 				ed->scroll_col = 0;
 			ed->rendered_dirty = true;
 			editor_save_config(ed);
-			editor_set_status(ed, "Settings saved (wrap=%s/%d, tab=%d)",
+			editor_set_status(ed, "Settings saved (wrap=%s/%d, tab=%d, theme=%s)",
 					  wrap_mode == WRAP_MODE_HARD ? "hard" :
 					  (wrap_mode == WRAP_MODE_OFF ? "off" : "soft"),
-					  ed->wrap_col, ed->tab_size);
+					  ed->wrap_col, ed->tab_size,
+					  theme_display_name((ThemeId)ed->theme_id));
 			saved = true;
 			break;
 		} else if (ch == KEY_UP || ch == CTRL_KEY('p')) {
@@ -259,7 +287,12 @@ bool ui_dialog_settings(Editor *ed)
 				make_backup = !make_backup;
 				break;
 			case SET_SHOW_HINTS:
-				show_hints = !show_hints;
+				hint_mode = (HintBarMode)(((int)hint_mode + dir + 3) % 3);
+				break;
+			case SET_THEME:
+				theme_id = (theme_id + dir + (int)THEME_COUNT) % (int)THEME_COUNT;
+				theme_apply((ThemeId)theme_id);
+				wbkgd(win, COLOR_PAIR(CP_HELP_BOX));
 				break;
 			case SET_SEARCH_CASE:
 				search_case = !search_case;

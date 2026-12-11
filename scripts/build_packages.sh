@@ -19,7 +19,7 @@ Usage: build_packages.sh [OPTIONS]
 Build distribution packages and portable archives for mde.
 
 Options:
-  -t, --target TARGET   Target to build: deb, deb-src, rpm, arch, alpine, tarball, all
+  -t, --target TARGET   Target to build: deb, deb-src, rpm, arch, alpine, tarball, release, all
                         (default: all)
       --source-only     For deb-src, pass -S to dpkg-buildpackage
   -h, --help            Show this help message and exit
@@ -71,7 +71,18 @@ mkdir -p "$BIN_DIR"
 BIN_DIR_ABS=$(abs_path "$BIN_DIR")
 
 VERSION="${VERSION:-$(awk -F'"' '/#define[[:space:]]+MDE_VERSION_STRING/{print $2; exit}' "$SRCDIR_ABS/src/version.h")}"
-: "${VERSION:=0.2.2}"
+if [ -z "$VERSION" ]; then
+    echo "Error: could not parse MDE_VERSION_STRING from $SRCDIR_ABS/src/version.h" >&2
+    exit 1
+fi
+
+if [ -f "$SRCDIR_ABS/LICENSE" ]; then
+    LICENSE_SRC="$SRCDIR_ABS/LICENSE"
+    LICENSE_BASE="LICENSE"
+else
+    LICENSE_SRC="$SRCDIR_ABS/LICENSE.md"
+    LICENSE_BASE="LICENSE.md"
+fi
 
 resolve_deb_arch() {
     local arch_raw
@@ -188,7 +199,7 @@ build_deb() {
 
     install -m 644 "$SRCDIR_ABS/README.md" "$staging/usr/share/doc/mde/README.md"
     install -m 644 "$SRCDIR_ABS/CHANGELOG.md" "$staging/usr/share/doc/mde/changelog.md"
-    install -m 644 "$SRCDIR_ABS/LICENSE.md" "$staging/usr/share/doc/mde/LICENSE.md"
+    install -m 644 "$LICENSE_SRC" "$staging/usr/share/doc/mde/$LICENSE_BASE"
     cp "$SRCDIR_ABS/packaging/debian/copyright" "$staging/usr/share/doc/mde/copyright"
     chmod 644 "$staging/usr/share/doc/mde/copyright"
 
@@ -345,7 +356,7 @@ build_tarball() {
 	install -m 644 "$SRCDIR_ABS/README.md" "$staging/share/doc/mde/README.md"
 	install -m 644 "$SRCDIR_ABS/MANUAL.md" "$staging/share/doc/mde/MANUAL.md"
 	install -m 644 "$SRCDIR_ABS/CHANGELOG.md" "$staging/share/doc/mde/CHANGELOG.md"
-    install -m 644 "$SRCDIR_ABS/LICENSE.md" "$staging/share/doc/mde/LICENSE.md"
+    install -m 644 "$LICENSE_SRC" "$staging/share/doc/mde/$LICENSE_BASE"
 
     cat > "$staging/install.sh" <<'EOF'
 #!/bin/sh
@@ -377,7 +388,11 @@ install -m 644 "$SCRIPT_DIR/share/man/man1/md2epub.1" "${DESTDIR}${PREFIX}/share
 install -m 644 "$SCRIPT_DIR/share/doc/mde/README.md" "${DESTDIR}${PREFIX}/share/doc/mde/README.md"
 install -m 644 "$SCRIPT_DIR/share/doc/mde/MANUAL.md" "${DESTDIR}${PREFIX}/share/doc/mde/MANUAL.md"
 install -m 644 "$SCRIPT_DIR/share/doc/mde/CHANGELOG.md" "${DESTDIR}${PREFIX}/share/doc/mde/CHANGELOG.md"
-install -m 644 "$SCRIPT_DIR/share/doc/mde/LICENSE.md" "${DESTDIR}${PREFIX}/share/doc/mde/LICENSE.md"
+for lic in LICENSE LICENSE.md; do
+    if [ -f "$SCRIPT_DIR/share/doc/mde/$lic" ]; then
+        install -m 644 "$SCRIPT_DIR/share/doc/mde/$lic" "${DESTDIR}${PREFIX}/share/doc/mde/$lic"
+    fi
+done
 echo "Installed mde and md2epub into ${DESTDIR}${PREFIX}"
 EOF
     cat > "$staging/uninstall.sh" <<'EOF'
@@ -404,7 +419,7 @@ done
 rm -f "${DESTDIR}${PREFIX}/bin/mde" "${DESTDIR}${PREFIX}/bin/md2epub" \
       "${DESTDIR}${PREFIX}/share/man/man1/mde.1" "${DESTDIR}${PREFIX}/share/man/man1/md2epub.1" \
       "${DESTDIR}${PREFIX}/share/doc/mde/README.md" "${DESTDIR}${PREFIX}/share/doc/mde/MANUAL.md" \
-      "${DESTDIR}${PREFIX}/share/doc/mde/CHANGELOG.md" "${DESTDIR}${PREFIX}/share/doc/mde/LICENSE.md"
+      "${DESTDIR}${PREFIX}/share/doc/mde/CHANGELOG.md" "${DESTDIR}${PREFIX}/share/doc/mde/LICENSE" "${DESTDIR}${PREFIX}/share/doc/mde/LICENSE.md"
 rmdir "${DESTDIR}${PREFIX}/share/doc/mde" 2>/dev/null || true
 echo "Uninstalled mde and md2epub from ${DESTDIR}${PREFIX}"
 EOF
@@ -416,7 +431,7 @@ EOF
     echo "[OK] Built $out_tar"
 }
 
-build_release() {
+build_release_tgz() {
     ensure_binaries_built
 
     local archive_stem staging_root staging out_tgz
@@ -425,7 +440,7 @@ build_release() {
     staging="$staging_root/$archive_stem"
     out_tgz="$BUILDDIR_ABS/${archive_stem}.tgz"
 
-    echo "==> Building release archive ${archive_stem}.tgz..."
+    echo "==> Building standalone release archive ${archive_stem}.tgz..."
     rm -rf "$staging_root" "$out_tgz" "${out_tgz}.sha256"
     mkdir -p "$staging/bin" "$staging/share/man/man1" "$staging/share/doc/mde"
 
@@ -441,7 +456,7 @@ build_release() {
     install -m 644 "$SRCDIR_ABS/README.md" "$staging/share/doc/mde/README.md"
     install -m 644 "$SRCDIR_ABS/MANUAL.md" "$staging/share/doc/mde/MANUAL.md"
     install -m 644 "$SRCDIR_ABS/CHANGELOG.md" "$staging/share/doc/mde/CHANGELOG.md"
-    install -m 644 "$SRCDIR_ABS/LICENSE.md" "$staging/share/doc/mde/LICENSE.md"
+    install -m 644 "$LICENSE_SRC" "$staging/share/doc/mde/$LICENSE_BASE"
     if [ -d "$SRCDIR_ABS/examples" ]; then
         cp -Rp "$SRCDIR_ABS/examples" "$staging/share/doc/mde/examples"
     fi
@@ -561,7 +576,11 @@ fi
 install -m 644 "$SCRIPT_DIR/share/doc/mde/README.md" "$DOCDIR/README.md"
 install -m 644 "$SCRIPT_DIR/share/doc/mde/MANUAL.md" "$DOCDIR/MANUAL.md"
 install -m 644 "$SCRIPT_DIR/share/doc/mde/CHANGELOG.md" "$DOCDIR/CHANGELOG.md"
-install -m 644 "$SCRIPT_DIR/share/doc/mde/LICENSE.md" "$DOCDIR/LICENSE.md"
+for lic in LICENSE LICENSE.md; do
+    if [ -f "$SCRIPT_DIR/share/doc/mde/$lic" ]; then
+        install -m 644 "$SCRIPT_DIR/share/doc/mde/$lic" "$DOCDIR/$lic"
+    fi
+done
 if [ -d "$SCRIPT_DIR/share/doc/mde/examples" ]; then
     rm -rf "$DOCDIR/examples"
     cp -Rp "$SCRIPT_DIR/share/doc/mde/examples" "$DOCDIR/examples"
@@ -610,7 +629,7 @@ rm -f "${TARGET_ROOT}/bin/mde" "${TARGET_ROOT}/bin/md2epub" \
       "${TARGET_ROOT}/share/man/man1/mde.1" "${TARGET_ROOT}/share/man/man1/mde.1.gz" \
       "${TARGET_ROOT}/share/man/man1/md2epub.1" "${TARGET_ROOT}/share/man/man1/md2epub.1.gz" \
       "${TARGET_ROOT}/share/doc/mde/README.md" "${TARGET_ROOT}/share/doc/mde/MANUAL.md" \
-      "${TARGET_ROOT}/share/doc/mde/CHANGELOG.md" "${TARGET_ROOT}/share/doc/mde/LICENSE.md"
+      "${TARGET_ROOT}/share/doc/mde/CHANGELOG.md" "${TARGET_ROOT}/share/doc/mde/LICENSE" "${TARGET_ROOT}/share/doc/mde/LICENSE.md"
 rm -rf "${TARGET_ROOT}/share/doc/mde/examples"
 rmdir "${TARGET_ROOT}/share/doc/mde" 2>/dev/null || true
 
@@ -637,38 +656,139 @@ EOF
     echo "[OK] Built checksum file:   ${out_tgz}.sha256"
 }
 
+run_optional_pkg() {
+    local label="$1"
+    shift
+    if "$@"; then
+        return 0
+    else
+        echo "[WARN] Optional target '${label}' failed; continuing release assembly" >&2
+        return 0
+    fi
+}
+
 build_all() {
     build_tarball
 
     if command -v dpkg-deb >/dev/null 2>&1; then
-        build_deb
+        run_optional_pkg "deb" build_deb
     else
         echo "[SKIP] .deb packaging: dpkg-deb not installed"
     fi
 
     if command -v dpkg-buildpackage >/dev/null 2>&1 && command -v dh >/dev/null 2>&1; then
-        build_deb_src
+        run_optional_pkg "deb-src" build_deb_src
     else
         echo "[SKIP] deb-src packaging: debhelper ('dh') or dpkg-buildpackage not installed"
     fi
 
     if command -v rpmbuild >/dev/null 2>&1; then
-        build_rpm
+        run_optional_pkg "rpm" build_rpm
     else
         echo "[SKIP] .rpm packaging: rpmbuild not installed (use packaging/rpm/mde.spec on RHEL/Fedora/openSUSE)"
     fi
 
     if command -v makepkg >/dev/null 2>&1 && [ "${EUID:-$(id -u)}" -ne 0 ]; then
-        build_arch
+        run_optional_pkg "arch" build_arch
     else
         echo "[SKIP] Arch packaging: makepkg not available (use packaging/arch/PKGBUILD on Arch/Manjaro)"
     fi
 
     if command -v abuild >/dev/null 2>&1; then
-        build_alpine
+        run_optional_pkg "alpine" build_alpine
     else
         echo "[SKIP] Alpine packaging: abuild not installed (use packaging/alpine/APKBUILD on Alpine)"
     fi
+}
+
+build_release() {
+    ensure_binaries_built
+    ensure_dist_tarball
+
+    echo "==> Assembling GitHub release directory mde-${VERSION}/..."
+    build_release_tgz
+    build_all
+
+    local release_dir="$BUILDDIR_ABS/mde-${VERSION}"
+    rm -rf "$release_dir"
+    mkdir -p "$release_dir/docs/man"
+
+    # Copy source and standalone tarballs
+    if [ -f "$BUILDDIR_ABS/mde-${VERSION}.tar.gz" ]; then
+        cp -p "$BUILDDIR_ABS/mde-${VERSION}.tar.gz" "$release_dir/"
+    fi
+    if [ -f "$BUILDDIR_ABS/mde-${VERSION}.tgz" ]; then
+        cp -p "$BUILDDIR_ABS/mde-${VERSION}.tgz" "$release_dir/"
+    fi
+
+    # Copy all built distribution packages and portable tarballs from bin/
+    local pattern f
+    for pattern in \
+        "$BIN_DIR_ABS/mde-${VERSION}-linux-"*.tar.gz \
+        "$BIN_DIR_ABS/mde_${VERSION}_"*.deb \
+        "$BIN_DIR_ABS/mde_${VERSION}"*.dsc \
+        "$BIN_DIR_ABS/mde_${VERSION}"*.changes \
+        "$BIN_DIR_ABS/mde_${VERSION}"*.orig.tar.* \
+        "$BIN_DIR_ABS/mde_${VERSION}"*.debian.tar.* \
+        "$BIN_DIR_ABS/mde-${VERSION}"*.rpm \
+        "$BIN_DIR_ABS/mde-${VERSION}"*.pkg.tar.* \
+        "$BIN_DIR_ABS/mde-"*"${VERSION}"*.apk; do
+        for f in $pattern; do
+            if [ -f "$f" ]; then
+                cp -p "$f" "$release_dir/"
+            fi
+        done
+    done
+
+    # Extract version-specific release notes from CHANGELOG.md for GitHub Releases
+    if [ -f "$SRCDIR_ABS/CHANGELOG.md" ]; then
+        awk -v ver="$VERSION" '
+            $0 ~ "^##[[:space:]]+" ver "([^0-9]|$)" { in_sec = 1 }
+            in_sec && NR > 1 && $0 ~ "^##[[:space:]]+" && !($0 ~ "^##[[:space:]]+" ver "([^0-9]|$)") { exit }
+            in_sec { print }
+        ' "$SRCDIR_ABS/CHANGELOG.md" > "$release_dir/RELEASE_NOTES.md"
+        if [ ! -s "$release_dir/RELEASE_NOTES.md" ]; then
+            install -m 644 "$SRCDIR_ABS/CHANGELOG.md" "$release_dir/RELEASE_NOTES.md"
+        else
+            chmod 644 "$release_dir/RELEASE_NOTES.md"
+        fi
+    fi
+
+    # Include top-level documentation for direct GitHub Release upload/inspection
+    local doc
+    for doc in README.md MANUAL.md CHANGELOG.md LICENSE LICENSE.md PROJECT.md; do
+        if [ -f "$SRCDIR_ABS/$doc" ]; then
+            install -m 644 "$SRCDIR_ABS/$doc" "$release_dir/$doc"
+            install -m 644 "$SRCDIR_ABS/$doc" "$release_dir/docs/$doc"
+        fi
+    done
+
+    # Include packaging guide, man pages, and examples under docs/
+    if [ -f "$SRCDIR_ABS/packaging/README.md" ]; then
+        install -m 644 "$SRCDIR_ABS/packaging/README.md" "$release_dir/docs/PACKAGING.md"
+    fi
+    if [ -f "$SRCDIR_ABS/man/mde.1" ]; then
+        install -m 644 "$SRCDIR_ABS/man/mde.1" "$release_dir/docs/man/mde.1"
+    fi
+    if [ -f "$SRCDIR_ABS/man/md2epub.1" ]; then
+        install -m 644 "$SRCDIR_ABS/man/md2epub.1" "$release_dir/docs/man/md2epub.1"
+    fi
+    if [ -d "$SRCDIR_ABS/examples" ]; then
+        cp -Rp "$SRCDIR_ABS/examples" "$release_dir/docs/examples"
+    fi
+
+    # Generate unified SHA256SUMS for all top-level release files
+    if command -v sha256sum >/dev/null 2>&1; then
+        (cd "$release_dir" && find . -maxdepth 1 -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS)
+    elif command -v shasum >/dev/null 2>&1; then
+        (cd "$release_dir" && find . -maxdepth 1 -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort | xargs shasum -a 256 > SHA256SUMS)
+    fi
+
+    echo ""
+    echo "=========================================================="
+    echo " GitHub Release Directory Ready: mde-${VERSION}/"
+    echo "=========================================================="
+    (cd "$release_dir" && ls -lh)
 }
 
 case "$TARGET" in

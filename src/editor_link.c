@@ -1201,3 +1201,272 @@ bool editor_insert_toc(Editor *ed)
 	}
 	return ok;
 }
+
+/* =========================================================================
+ * Dead-Link & Heading Anchor Validator
+ * ========================================================================= */
+
+/** @brief Check whether buf contains an ATX heading whose slug (or deduped slug) matches anchor. */
+static bool buffer_has_heading_anchor(const Buffer *buf, const char *anchor)
+{
+	if (!buf || !anchor || !anchor[0]) return false;
+
+	char target_slug[128];
+	make_heading_slug(anchor, strlen(anchor), target_slug, sizeof(target_slug));
+	if (!target_slug[0]) return false;
+
+	size_t nlines = buffer_line_count(buf);
+	MdFenceState fence;
+	memset(&fence, 0, sizeof(fence));
+
+	/* Track duplicate slugs (e.g. intro, intro-1, intro-2) */
+	char (*seen)[128] = NULL;
+	size_t seen_count = 0;
+	size_t seen_cap = 0;
+	bool found = false;
+
+	for (size_t r = 0; r < nlines && !found; ++r) {
+		const char *l = buffer_line(buf, r);
+		size_t len = buffer_line_len(buf, r);
+		MdParsedLine pl;
+		md_parse_line_state(l, len, &fence, &pl);
+		if (!pl.is_code_block && pl.header_level > 0) {
+			size_t i = 0;
+			while (i < len && (l[i] == ' ' || l[i] == '\t')) i++;
+			while (i < len && l[i] == '#') i++;
+			while (i < len && (l[i] == ' ' || l[i] == '\t')) i++;
+			size_t end = trim_atx_closing_hashes(l, i, len);
+
+			char base_slug[128];
+			make_heading_slug(l + i, end - i, base_slug, sizeof(base_slug));
+			if (base_slug[0]) {
+				size_t dup = 0;
+				for (size_t k = 0; k < seen_count; ++k) {
+					if (strcmp(seen[k], base_slug) == 0) dup++;
+				}
+				char final_slug[160];
+				if (dup == 0) {
+					snprintf(final_slug, sizeof(final_slug), "%s", base_slug);
+				} else {
+					snprintf(final_slug, sizeof(final_slug), "%s-%zu", base_slug, dup);
+				}
+
+				if (strcmp(final_slug, target_slug) == 0 ||
+				    strcasecmp(final_slug, anchor) == 0) {
+					found = true;
+				}
+
+				if (seen_count >= seen_cap) {
+					size_t ncap = seen_cap == 0 ? 32 : seen_cap * 2;
+					char (*nseen)[128] = (char (*)[128])realloc(seen, ncap * sizeof(*seen));
+					if (nseen) {
+						seen = nseen;
+						seen_cap = ncap;
+					}
+				}
+				if (seen && seen_count < seen_cap) {
+					snprintf(seen[seen_count++], 128, "%s", base_slug);
+				}
+			}
+		}
+		md_parsed_line_free(&pl);
+	}
+
+	free(seen);
+	return found;
+}
+
+/** @brief Check whether a Markdown file on disk contains a heading matching anchor. */
+static bool file_has_heading_anchor(const char *path, const char *anchor)
+{
+	if (!path || !path[0] || !anchor || !anchor[0]) return false;
+	Buffer tmp;
+	buffer_init(&tmp);
+	bool ok = false;
+	if (buffer_load(&tmp, path)) {
+		ok = buffer_has_heading_anchor(&tmp, anchor);
+	}
+	buffer_free(&tmp);
+	return ok;
+}
+
+static void record_link_issue(LinkIssue *out_issues, size_t max_issues, size_t *issue_count,
+			      size_t row, size_t col, const char *target, const char *reason)
+{
+	if (out_issues && *issue_count < max_issues) {
+		LinkIssue *it = &out_issues[*issue_count];
+		it->row = row;
+		it->col = col;
+		snprintf(it->target, sizeof(it->target), "%s", target ? target : "");
+		snprintf(it->reason, sizeof(it->reason), "%s", reason ? reason : "");
+	}
+	(*issue_count)++;
+}
+
+static void validate_single_target(const Editor *ed, size_t row, size_t col,
+				   const char *raw_target, size_t raw_len,
+				   LinkIssue *out_issues, size_t max_issues,
+				   size_t *issue_count, size_t *total_links)
+{
+	/* Trim surrounding whitespace and optional <...> */
+	size_t s = 0, e = raw_len;
+	while (s < e && isspace((unsigned char)raw_target[s])) s++;
+	while (e > s && isspace((unsigned char)raw_target[e - 1])) e--;
+	if (s >= e) return;
+
+	if (raw_target[s] == '<' && e - s >= 2 && raw_target[e - 1] == '>') {
+		s++;
+		e--;
+	} else {
+		/* Stop before optional Markdown link title separated by whitespace */
+		for (size_t k = s; k < e; ++k) {
+			if (isspace((unsigned char)raw_target[k])) {
+				e = k;
+				break;
+			}
+		}
+	}
+	if (s >= e) return;
+
+	char target[256];
+	size_t tlen = e - s;
+	if (tlen >= sizeof(target)) tlen = sizeof(target) - 1;
+	memcpy(target, raw_target + s, tlen);
+	target[tlen] = '\0';
+
+	if (is_external_url(target)) return;
+
+	(*total_links)++;
+
+	const char *hash = strchr(target, '#');
+	char file_part[256] = {0};
+	char anchor_part[128] = {0};
+	if (hash) {
+		size_t flen = (size_t)(hash - target);
+		if (flen >= sizeof(file_part)) flen = sizeof(file_part) - 1;
+		memcpy(file_part, target, flen);
+		file_part[flen] = '\0';
+		snprintf(anchor_part, sizeof(anchor_part), "%s", hash + 1);
+	} else {
+		snprintf(file_part, sizeof(file_part), "%s", target);
+	}
+
+	if (!file_part[0]) {
+		if (anchor_part[0] && !buffer_has_heading_anchor(&ed->buffer, anchor_part)) {
+			record_link_issue(out_issues, max_issues, issue_count,
+					  row, col, target, "Missing heading anchor");
+		}
+		return;
+	}
+
+	char resolved[PATH_MAX];
+	if (!editor_resolve_link_path(ed, file_part, resolved, sizeof(resolved))) {
+		record_link_issue(out_issues, max_issues, issue_count,
+				  row, col, target, "Invalid local path");
+		return;
+	}
+
+	struct stat st;
+	if (stat(resolved, &st) != 0) {
+		record_link_issue(out_issues, max_issues, issue_count,
+				  row, col, target, "File not found");
+		return;
+	}
+
+	if (anchor_part[0] && S_ISREG(st.st_mode)) {
+		if (!file_has_heading_anchor(resolved, anchor_part)) {
+			record_link_issue(out_issues, max_issues, issue_count,
+					  row, col, target, "Missing anchor in target file");
+		}
+	}
+}
+
+/** @brief Scan all inline and reference links in ed->buffer for broken local files or missing #anchors. */
+size_t editor_validate_links(const Editor *ed, LinkIssue *out_issues,
+			     size_t max_issues, size_t *out_total_links)
+{
+	if (out_total_links) *out_total_links = 0;
+	if (!ed) return 0;
+
+	size_t issue_count = 0;
+	size_t total_links = 0;
+	size_t nlines = buffer_line_count(&ed->buffer);
+	MdFenceState fence;
+	memset(&fence, 0, sizeof(fence));
+
+	for (size_t r = 0; r < nlines; ++r) {
+		const char *l = buffer_line(&ed->buffer, r);
+		size_t len = buffer_line_len(&ed->buffer, r);
+		MdParsedLine pl;
+		md_parse_line_state(l, len, &fence, &pl);
+		bool in_code = pl.is_code_block;
+		md_parsed_line_free(&pl);
+		if (in_code || len == 0) continue;
+
+		/* 1. Reference link definition: [ref]: target (skip footnote defs [^fn]:) */
+		size_t ind = 0;
+		while (ind < len && (l[ind] == ' ' || l[ind] == '\t')) ind++;
+		if (ind < len && l[ind] == '[' && !(ind + 1 < len && l[ind + 1] == '^')) {
+			size_t cb = ind + 1;
+			while (cb < len && l[cb] != ']') cb++;
+			if (cb + 1 < len && l[cb] == ']' && l[cb + 1] == ':') {
+				size_t ts = cb + 2;
+				while (ts < len && (l[ts] == ' ' || l[ts] == '\t')) ts++;
+				if (ts < len) {
+					validate_single_target(ed, r, ts, l + ts, len - ts,
+							       out_issues, max_issues,
+							       &issue_count, &total_links);
+				}
+				continue;
+			}
+		}
+
+		/* 2. Inline links [text](target) and images ![alt](target) */
+		size_t i = 0;
+		while (i < len) {
+			if (l[i] == '\\' && i + 1 < len) {
+				i += 2;
+				continue;
+			}
+			if (l[i] == '[' && !link_offset_in_inline_code(l, i)) {
+				size_t cb = i + 1;
+				int bracket_depth = 1;
+				while (cb < len && bracket_depth > 0) {
+					if (l[cb] == '\\' && cb + 1 < len) {
+						cb += 2;
+						continue;
+					}
+					if (l[cb] == '[') bracket_depth++;
+					else if (l[cb] == ']') bracket_depth--;
+					if (bracket_depth > 0) cb++;
+				}
+				if (cb < len && l[cb] == ']' && cb + 1 < len && l[cb + 1] == '(') {
+					size_t p_start = cb + 2;
+					size_t p = p_start;
+					int pdepth = 1;
+					while (p < len && pdepth > 0) {
+						if (l[p] == '\\' && p + 1 < len) {
+							p += 2;
+							continue;
+						}
+						if (l[p] == '(') pdepth++;
+						else if (l[p] == ')') pdepth--;
+						if (pdepth > 0) p++;
+					}
+					if (p < len && l[p] == ')') {
+						validate_single_target(ed, r, i,
+								       l + p_start, p - p_start,
+								       out_issues, max_issues,
+								       &issue_count, &total_links);
+						i = p + 1;
+						continue;
+					}
+				}
+			}
+			i++;
+		}
+	}
+
+	if (out_total_links) *out_total_links = total_links;
+	return issue_count;
+}

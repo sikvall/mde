@@ -1,3 +1,11 @@
+mde (0.3.0-1) unstable; urgency=medium
+
+  * Release 0.3.0: grouped clickable context-aware hint bar with 3-state F10,
+    built-in color themes, fenced code syntax highlighting, Alt+V dead-link
+    validator, soft-wrap/Reading mode defaults, and GitHub release bundler.
+
+ -- Täpp Anders Sikvall <anders@sikvall.se>  Fri, 11 Dec 2026 22:45:00 +0100
+
 mde (0.2.2-1) unstable; urgency=medium
 
   * Release 0.2.2: data safety, EPUB/export, TUI/soft-wrap/tab, parser/renderer,

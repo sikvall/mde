@@ -10,6 +10,7 @@
 #include "editor.h"
 #include "backup.h"
 #include "ui.h"
+#include "theme.h"
 #include "utf8.h"
 #include "version.h"
 #include <stdio.h>
@@ -250,7 +251,7 @@ static void prompt_goto_line(void)
  */
 static void set_cursor_from_click(int click_x, int click_y, bool is_click_or_release)
 {
-	int num_hints = g_editor.show_keybindings ? ui_get_shortcut_hint_rows(g_editor.screen_rows) : 0;
+	int num_hints = ui_get_active_hint_rows(&g_editor, g_editor.screen_rows);
 	int text_max_y = g_editor.screen_rows - num_hints - 1;
 
 	if (click_y >= 1 && click_y < text_max_y) {
@@ -338,10 +339,100 @@ static void set_cursor_from_click(int click_x, int click_y, bool is_click_or_rel
 	}
 }
 
+static void handle_key_event(int ch, char *search_buf, size_t search_cap,
+			     bool *last_search_forward);
+
 /**
- * @brief Handle ncurses mouse wheel scrolling, drag selection, and paste.
+ * @brief Dispatch an editor command triggered by clicking a bottom shortcut hint badge.
  */
-static void handle_mouse_event(void)
+static bool dispatch_clicked_hint(const char *key, char *search_buf, size_t search_cap,
+				  bool *last_search_forward)
+{
+	if (!key || !key[0]) return false;
+
+	if (strcmp(key, "^S") == 0) {
+		handle_key_event(CTRL_KEY('s'), search_buf, search_cap, last_search_forward);
+	} else if (strcmp(key, "^O") == 0) {
+		handle_key_event(CTRL_KEY('o'), search_buf, search_cap, last_search_forward);
+	} else if (strcmp(key, "^R") == 0) {
+		handle_key_event(CTRL_KEY('r'), search_buf, search_cap, last_search_forward);
+	} else if (strcmp(key, "^X") == 0) {
+		handle_key_event(CTRL_KEY('x'), search_buf, search_cap, last_search_forward);
+	} else if (strcmp(key, "^G") == 0) {
+		handle_key_event(CTRL_KEY('g'), search_buf, search_cap, last_search_forward);
+	} else if (strcmp(key, "^W") == 0) {
+		handle_key_event(CTRL_KEY('w'), search_buf, search_cap, last_search_forward);
+	} else if (strcmp(key, "^K") == 0) {
+		handle_key_event(CTRL_KEY('k'), search_buf, search_cap, last_search_forward);
+	} else if (strcmp(key, "^U") == 0) {
+		handle_key_event(CTRL_KEY('u'), search_buf, search_cap, last_search_forward);
+	} else if (strcmp(key, "^T") == 0) {
+		handle_key_event(CTRL_KEY('t'), search_buf, search_cap, last_search_forward);
+	} else if (strcmp(key, "^C") == 0) {
+		handle_key_event(CTRL_KEY('c'), search_buf, search_cap, last_search_forward);
+	} else if (strcmp(key, "F2") == 0) {
+		handle_key_event(KEY_F(2), search_buf, search_cap, last_search_forward);
+	} else if (strcmp(key, "F3") == 0) {
+		handle_key_event(KEY_F(3), search_buf, search_cap, last_search_forward);
+	} else if (strcmp(key, "F4") == 0) {
+		handle_key_event(KEY_F(4), search_buf, search_cap, last_search_forward);
+	} else if (strcmp(key, "F5") == 0) {
+		handle_key_event(KEY_F(5), search_buf, search_cap, last_search_forward);
+	} else if (strcmp(key, "F6") == 0) {
+		handle_key_event(KEY_F(6), search_buf, search_cap, last_search_forward);
+	} else if (strcmp(key, "F7") == 0) {
+		handle_key_event(KEY_F(7), search_buf, search_cap, last_search_forward);
+	} else if (strcmp(key, "F8") == 0) {
+		handle_key_event(KEY_F(8), search_buf, search_cap, last_search_forward);
+	} else if (strcmp(key, "F9") == 0) {
+		handle_key_event(KEY_F(9), search_buf, search_cap, last_search_forward);
+	} else if (strcmp(key, "F10") == 0) {
+		handle_key_event(KEY_F(10), search_buf, search_cap, last_search_forward);
+	} else if (strcmp(key, "M-U") == 0) {
+		editor_undo(&g_editor);
+	} else if (strcmp(key, "M-E") == 0) {
+		editor_redo(&g_editor);
+	} else if (strcmp(key, "M-A") == 0) {
+		editor_toggle_mark(&g_editor);
+	} else if (strcmp(key, "M-6") == 0) {
+		if (editor_has_selection(&g_editor)) editor_copy(&g_editor);
+		else editor_copy_line(&g_editor);
+	} else if (strcmp(key, "M-G") == 0) {
+		handle_key_event(CTRL_KEY('_'), search_buf, search_cap, last_search_forward);
+	} else if (strcmp(key, "M-M") == 0) {
+		editor_jump_matching_pair(&g_editor);
+	} else if (strcmp(key, "M-B") == 0) {
+		editor_wrap_format(&g_editor, "**");
+	} else if (strcmp(key, "M-*") == 0) {
+		editor_wrap_format(&g_editor, "*");
+	} else if (strcmp(key, "M-`") == 0) {
+		editor_wrap_format(&g_editor, "`");
+	} else if (strcmp(key, "M-S") == 0) {
+		editor_wrap_format(&g_editor, "~~");
+	} else if (strcmp(key, "M-Q") == 0) {
+		editor_reflow_paragraph(&g_editor);
+	} else if (strcmp(key, "M-I") == 0) {
+		ui_dialog_metadata(&g_editor);
+	} else if (strcmp(key, "M-R") == 0) {
+		ui_search_and_replace(&g_editor, search_buf, search_cap);
+	} else if (strcmp(key, "M-D") == 0) {
+		ui_show_document_stats(&g_editor);
+	} else if (strcmp(key, "Tab") == 0) {
+		editor_indent(&g_editor);
+	} else if (strcmp(key, "M-{") == 0) {
+		editor_unindent(&g_editor);
+	} else if (strcmp(key, "Esc") == 0) {
+		editor_clear_mark(&g_editor);
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/**
+ * @brief Handle ncurses mouse wheel scrolling, drag selection, hint clicks, and paste.
+ */
+static void handle_mouse_event(char *search_buf, size_t search_cap, bool *last_search_forward)
 {
 	MEVENT mevent;
 	if (getmouse(&mevent) != OK) return;
@@ -353,6 +444,9 @@ static void handle_mouse_event(void)
 		editor_move_down(&g_editor);
 		editor_move_down(&g_editor);
 	} else if (mevent.bstate & BUTTON1_PRESSED) {
+		if (ui_hit_test_shortcut_hint(&g_editor, mevent.x, mevent.y) != NULL) {
+			return;
+		}
 		set_cursor_from_click(mevent.x, mevent.y, false);
 		int split_col = g_editor.screen_cols / 2;
 		bool in_preview = (g_editor.view_mode == VIEW_PREVIEW) ||
@@ -361,6 +455,11 @@ static void handle_mouse_event(void)
 			editor_set_mark(&g_editor);
 		}
 	} else if (mevent.bstate & (BUTTON1_RELEASED | BUTTON1_CLICKED)) {
+		const char *clicked_key = ui_hit_test_shortcut_hint(&g_editor, mevent.x, mevent.y);
+		if (clicked_key) {
+			dispatch_clicked_hint(clicked_key, search_buf, search_cap, last_search_forward);
+			return;
+		}
 		set_cursor_from_click(mevent.x, mevent.y, true);
 		if (editor_has_selection(&g_editor)) {
 			editor_copy(&g_editor);
@@ -673,6 +772,10 @@ static void handle_meta_key(char *search_buf, size_t search_cap, bool *last_sear
 	case 'I':
 		ui_dialog_metadata(&g_editor);
 		break;
+	case 'v':
+	case 'V':
+		ui_show_link_validator(&g_editor);
+		break;
 	case 'm':
 	case 'M':
 		editor_jump_matching_pair(&g_editor);
@@ -968,6 +1071,9 @@ int main(int argc, char *argv[])
 		}
 		g_editor.make_backup = cfg.make_backup;
 		g_editor.show_keybindings = cfg.show_keybindings;
+		g_editor.hint_bar_mode = cfg.hint_bar_mode;
+		g_editor.theme_id = cfg.theme_id;
+		theme_apply((ThemeId)g_editor.theme_id);
 	}
 	if (has_cli_wrap) {
 		editor_set_wrap_mode(&g_editor, cli_wrap_mode);
@@ -994,7 +1100,7 @@ int main(int argc, char *argv[])
 			g_editor.rendered_dirty = true;
 			erase();
 		} else if (ch == KEY_MOUSE) {
-			handle_mouse_event();
+			handle_mouse_event(search_buf, sizeof(search_buf), &last_search_forward);
 		} else if (ch == 27) {
 			handle_meta_key(search_buf, sizeof(search_buf), &last_search_forward);
 		} else {

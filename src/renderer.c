@@ -843,7 +843,18 @@ void render_document_range(const Buffer *buf, int width, size_t start_row, size_
 				RenderedLine *rl = doc_add_line(out_doc, row);
 				line_add_chunk(rl, "│ ", 4, COLOR_PAIR(CP_MARKER) | A_DIM);
 				if (raw_len > 0) {
-					line_add_chunk(rl, raw_line, raw_len, COLOR_PAIR(CP_CODE_BLOCK));
+					if (pl.span_count > 0) {
+						for (size_t s = 0; s < pl.span_count; ++s) {
+							size_t a = pl.spans[s].start;
+							size_t b = pl.spans[s].end;
+							if (b > a && b <= raw_len) {
+								line_add_chunk(rl, raw_line + a, b - a,
+									       theme_token_attr(pl.spans[s].type, false));
+							}
+						}
+					} else {
+						line_add_chunk(rl, raw_line, raw_len, COLOR_PAIR(CP_CODE_BLOCK));
+					}
 				}
 			}
 		} else if (pl.is_table_row) {

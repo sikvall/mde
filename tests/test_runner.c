@@ -56,9 +56,12 @@ static void test_version(void)
 	printf("--- Testing Version & Build Metadata ---\n");
 	TEST_ASSERT(strcmp(MDE_APP_NAME, "mde") == 0, "App name is 'mde'");
 	TEST_ASSERT(strcmp(MDE_APP_TITLE, "Markdown Editor") == 0, "App title is 'Markdown Editor'");
-	TEST_ASSERT(strcmp(MDE_VERSION_STRING, "0.2.2") == 0, "Version string is '0.2.2'");
-	TEST_ASSERT(MDE_VERSION_MAJOR == 0 && MDE_VERSION_MINOR == 2 && MDE_VERSION_PATCH == 2,
-				"Numeric version macros match 0.2.2");
+	char expected_ver[32];
+	snprintf(expected_ver, sizeof(expected_ver), "%d.%d.%d",
+		 MDE_VERSION_MAJOR, MDE_VERSION_MINOR, MDE_VERSION_PATCH);
+	TEST_ASSERT(strlen(MDE_VERSION_STRING) > 0, "MDE_VERSION_STRING is non-empty");
+	TEST_ASSERT(strcmp(MDE_VERSION_STRING, expected_ver) == 0,
+		    "MDE_VERSION_STRING matches numeric MAJOR.MINOR.PATCH macros in version.h");
 	TEST_ASSERT(strlen(MDE_BUILD_DATE) > 0, "Build date is non-empty");
 	TEST_ASSERT(strlen(MDE_BUILD_TIME) > 0, "Build time is non-empty");
 	TEST_ASSERT(strcmp(MDE_AUTHOR, "Täpp Anders Sikvall") == 0, "Author is 'Täpp Anders Sikvall'");
@@ -1812,11 +1815,17 @@ static void test_shortcut_hints_and_dialog(void)
 	Editor ed;
 	editor_init(&ed, NULL);
 
-	TEST_ASSERT(ed.show_keybindings == true, "Keybindings visible by default");
+	TEST_ASSERT(ed.show_keybindings == true && ed.hint_bar_mode == HINT_BAR_FULL,
+		    "Keybindings full by default");
 	editor_toggle_keybindings(&ed);
-	TEST_ASSERT(ed.show_keybindings == false, "Keybindings toggled to hidden");
+	TEST_ASSERT(ed.show_keybindings == true && ed.hint_bar_mode == HINT_BAR_COMPACT,
+		    "Keybindings cycled Full -> Compact");
 	editor_toggle_keybindings(&ed);
-	TEST_ASSERT(ed.show_keybindings == true, "Keybindings toggled back to visible");
+	TEST_ASSERT(ed.show_keybindings == false && ed.hint_bar_mode == HINT_BAR_HIDDEN,
+		    "Keybindings cycled Compact -> Hidden");
+	editor_toggle_keybindings(&ed);
+	TEST_ASSERT(ed.show_keybindings == true && ed.hint_bar_mode == HINT_BAR_FULL,
+		    "Keybindings cycled Hidden -> Full");
 
 	char path_buf[256];
 	TEST_ASSERT(!ui_file_dialog(NULL, FILE_DIALOG_OPEN, path_buf, sizeof(path_buf)), "Null editor returns false");
@@ -2211,20 +2220,32 @@ static void test_footnote_navigation_and_config_persistence(void)
 	Editor ed;
 	editor_init(&ed, NULL);
 
-	/* 1. Config persistence of keybindings toggle */
+	/* 1. Config persistence of 3-state keybindings cycle (Full -> Compact -> Hidden -> Full) */
 	ed.show_keybindings = true;
+	ed.hint_bar_mode = HINT_BAR_FULL;
 	editor_toggle_keybindings(&ed);
-	TEST_ASSERT(!ed.show_keybindings, "Keybindings toggled to hidden in editor");
+	TEST_ASSERT(ed.show_keybindings && ed.hint_bar_mode == HINT_BAR_COMPACT,
+		    "Keybindings cycled to Compact in editor");
 
 	MdeConfig loaded_cfg;
 	bool loaded = config_load(&loaded_cfg);
 	TEST_ASSERT(loaded, "Config file loaded successfully after toggle");
-	TEST_ASSERT(!loaded_cfg.show_keybindings, "Config file persisted show_keybindings=false");
+	TEST_ASSERT(loaded_cfg.hint_bar_mode == HINT_BAR_COMPACT && loaded_cfg.show_keybindings,
+		    "Config file persisted hint_bar_mode=compact");
 
 	editor_toggle_keybindings(&ed);
-	TEST_ASSERT(ed.show_keybindings, "Keybindings toggled back to shown in editor");
+	TEST_ASSERT(!ed.show_keybindings && ed.hint_bar_mode == HINT_BAR_HIDDEN,
+		    "Keybindings cycled to Hidden in editor");
 	config_load(&loaded_cfg);
-	TEST_ASSERT(loaded_cfg.show_keybindings, "Config file persisted show_keybindings=true");
+	TEST_ASSERT(!loaded_cfg.show_keybindings && loaded_cfg.hint_bar_mode == HINT_BAR_HIDDEN,
+		    "Config file persisted show_keybindings=false and hint_bar_mode=hidden");
+
+	editor_toggle_keybindings(&ed);
+	TEST_ASSERT(ed.show_keybindings && ed.hint_bar_mode == HINT_BAR_FULL,
+		    "Keybindings cycled back to Full in editor");
+	config_load(&loaded_cfg);
+	TEST_ASSERT(loaded_cfg.show_keybindings && loaded_cfg.hint_bar_mode == HINT_BAR_FULL,
+		    "Config file persisted show_keybindings=true and hint_bar_mode=full");
 
 	/* Config persistence of wrap_mode */
 	loaded_cfg.wrap_mode = WRAP_MODE_HARD;
@@ -4338,6 +4359,206 @@ static void test_p2_editor_structured_ux(void)
 	editor_free(&ed);
 }
 
+static void test_ux_themes_syntax_and_links(void)
+{
+	printf("--- Testing Clickable Hints, 3-State F10, Themes, Code Highlight & Link Validator ---\n");
+
+	/* 1. Active hint rows and clickable hit-testing across contexts */
+	Editor ed;
+	editor_init(&ed, NULL);
+	ed.screen_rows = 25;
+	ed.screen_cols = 80;
+	ed.view_mode = VIEW_SPLIT;
+	ed.hint_bar_mode = HINT_BAR_FULL;
+	ed.show_keybindings = true;
+
+	TEST_ASSERT(ui_get_active_hint_rows(&ed, 25) == 5, "Full hint bar returns 5 rows");
+	const char *k_file0 = ui_hit_test_shortcut_hint(&ed, 8, 20);
+	TEST_ASSERT(k_file0 != NULL && strcmp(k_file0, "^S") == 0,
+		    "Click on row 0 col 0 in Edit mode hits ^S (Save)");
+	const char *k_edit0 = ui_hit_test_shortcut_hint(&ed, 8, 21);
+	TEST_ASSERT(k_edit0 != NULL && strcmp(k_edit0, "M-U") == 0,
+		    "Click on row 1 col 0 in Edit mode hits M-U (Undo)");
+	TEST_ASSERT(ui_hit_test_shortcut_hint(&ed, 2, 20) == NULL,
+		    "Click on category prefix column returns NULL");
+	TEST_ASSERT(ui_hit_test_shortcut_hint(&ed, 8, 10) == NULL,
+		    "Click above hint bar returns NULL");
+
+	/* Selection context swaps row 1 to SEL (^K) and row 3 to FMT (M-B, M-*) */
+	ed.mark_active = true;
+	ed.mark_row = 0;
+	ed.mark_col = 0;
+	buffer_replace_line(&ed.buffer, 0, "hello", 5, 0);
+	ed.cursor_col = 5;
+	const char *k_sel0 = ui_hit_test_shortcut_hint(&ed, 8, 21);
+	TEST_ASSERT(k_sel0 != NULL && strcmp(k_sel0, "^K") == 0,
+		    "Selection active swaps row 1 col 0 to ^K (Cut)");
+	ed.mark_active = false;
+
+	/* Preview / Reading context puts READ (F2 Edit) on row 0 */
+	ed.view_mode = VIEW_PREVIEW;
+	const char *k_read0 = ui_hit_test_shortcut_hint(&ed, 8, 20);
+	TEST_ASSERT(k_read0 != NULL && strcmp(k_read0, "F2") == 0,
+		    "Preview mode puts F2 (Edit) at row 0 col 0");
+
+	/* Compact mode restricts to 2 rows (y=23,24) */
+	ed.hint_bar_mode = HINT_BAR_COMPACT;
+	TEST_ASSERT(ui_get_active_hint_rows(&ed, 25) == 2, "Compact hint bar returns 2 rows");
+	const char *k_compact0 = ui_hit_test_shortcut_hint(&ed, 8, 23);
+	TEST_ASSERT(k_compact0 != NULL && strcmp(k_compact0, "F2") == 0,
+		    "Compact mode row 0 hit-test works at y=23");
+	TEST_ASSERT(ui_hit_test_shortcut_hint(&ed, 8, 20) == NULL,
+		    "Compact mode ignores clicks above 2-row bar");
+
+	/* Hidden mode returns 0 rows */
+	ed.hint_bar_mode = HINT_BAR_HIDDEN;
+	ed.show_keybindings = false;
+	TEST_ASSERT(ui_get_active_hint_rows(&ed, 25) == 0, "Hidden hint bar returns 0 rows");
+	TEST_ASSERT(ui_hit_test_shortcut_hint(&ed, 8, 24) == NULL,
+		    "Hidden hint bar returns NULL on click");
+	editor_free(&ed);
+
+	/* 2. Built-in color themes & config persistence */
+	ThemeId parsed_theme = THEME_DEFAULT;
+	TEST_ASSERT(theme_parse_name("solarized-dark", &parsed_theme) && parsed_theme == THEME_SOLARIZED_DARK,
+		    "theme_parse_name recognizes solarized-dark");
+	TEST_ASSERT(theme_parse_name("Nord", &parsed_theme) && parsed_theme == THEME_NORD,
+		    "theme_parse_name recognizes display name Nord");
+	TEST_ASSERT(!theme_parse_name("nonexistent-theme", &parsed_theme),
+		    "theme_parse_name rejects unknown theme");
+	theme_apply(THEME_GRUVBOX);
+	TEST_ASSERT(theme_get_current() == THEME_GRUVBOX, "theme_apply updates current theme");
+	theme_apply(THEME_DEFAULT);
+
+	char tmp_xdg[] = "/tmp/mde_theme_cfg_XXXXXX";
+	TEST_ASSERT(mkdtemp(tmp_xdg) != NULL, "Created temp XDG dir for theme config test");
+	const char *old_xdg = getenv("XDG_CONFIG_HOME");
+	char *saved_xdg = old_xdg ? strdup(old_xdg) : NULL;
+	setenv("XDG_CONFIG_HOME", tmp_xdg, 1);
+
+	MdeConfig tcfg;
+	config_init_defaults(&tcfg);
+	tcfg.theme_id = (int)THEME_NORD;
+	tcfg.hint_bar_mode = HINT_BAR_COMPACT;
+	TEST_ASSERT(config_save(&tcfg), "Saved config with theme=nord and hint_bar_mode=compact");
+	MdeConfig tcfg_re;
+	TEST_ASSERT(config_load(&tcfg_re), "Reloaded config with theme and hint_bar_mode");
+	TEST_ASSERT(tcfg_re.theme_id == (int)THEME_NORD, "Persisted theme_id is THEME_NORD");
+	TEST_ASSERT(tcfg_re.hint_bar_mode == HINT_BAR_COMPACT, "Persisted hint_bar_mode is HINT_BAR_COMPACT");
+
+	if (saved_xdg) {
+		setenv("XDG_CONFIG_HOME", saved_xdg, 1);
+		free(saved_xdg);
+	} else {
+		unsetenv("XDG_CONFIG_HOME");
+	}
+	char cfg_file[PATH_MAX], cfg_dir[PATH_MAX];
+	snprintf(cfg_file, sizeof(cfg_file), "%s/mde/config", tmp_xdg);
+	snprintf(cfg_dir, sizeof(cfg_dir), "%s/mde", tmp_xdg);
+	remove(cfg_file);
+	rmdir(cfg_dir);
+	rmdir(tmp_xdg);
+
+	/* 3. Fenced code block syntax highlighting (C, Python, JSON, Shell, HTML, plain) */
+	{
+		MdFenceState st;
+		memset(&st, 0, sizeof(st));
+		MdParsedLine pl;
+		md_parse_line_state("```c", 4, &st, &pl);
+		md_parsed_line_free(&pl);
+
+		const char *c_line = "static int x = 42; // comment";
+		md_parse_line_state(c_line, strlen(c_line), &st, &pl);
+		bool has_kw = false, has_type = false, has_num = false, has_cmt = false;
+		for (size_t i = 0; i < pl.span_count; ++i) {
+			if (pl.spans[i].type == MD_CODE_KEYWORD) has_kw = true;
+			if (pl.spans[i].type == MD_CODE_TYPE) has_type = true;
+			if (pl.spans[i].type == MD_CODE_NUMBER) has_num = true;
+			if (pl.spans[i].type == MD_CODE_COMMENT) has_cmt = true;
+		}
+		TEST_ASSERT(has_kw && has_type && has_num && has_cmt,
+			    "C fenced code line highlights keyword, type, number, and comment");
+		md_parsed_line_free(&pl);
+	}
+	{
+		MdFenceState st;
+		memset(&st, 0, sizeof(st));
+		MdParsedLine pl;
+		md_parse_line_state("```json", 7, &st, &pl);
+		md_parsed_line_free(&pl);
+
+		const char *j_line = "  \"name\": \"mde\", \"ok\": true";
+		md_parse_line_state(j_line, strlen(j_line), &st, &pl);
+		bool has_key = false, has_str = false, has_kw = false;
+		for (size_t i = 0; i < pl.span_count; ++i) {
+			if (pl.spans[i].type == MD_CODE_TYPE) has_key = true;
+			if (pl.spans[i].type == MD_CODE_STRING) has_str = true;
+			if (pl.spans[i].type == MD_CODE_KEYWORD) has_kw = true;
+		}
+		TEST_ASSERT(has_key && has_str && has_kw,
+			    "JSON fenced code line highlights keys, strings, and boolean keywords");
+		md_parsed_line_free(&pl);
+	}
+	{
+		MdFenceState st;
+		memset(&st, 0, sizeof(st));
+		MdParsedLine pl;
+		md_parse_line_state("```unknownlang", 14, &st, &pl);
+		md_parsed_line_free(&pl);
+
+		md_parse_line_state("plain code", 10, &st, &pl);
+		TEST_ASSERT(pl.span_count == 1 && pl.spans[0].type == MD_CODE_BLOCK_LINE,
+			    "Unknown code fence language falls back to plain MD_CODE_BLOCK_LINE");
+		md_parsed_line_free(&pl);
+	}
+
+	/* 4. Dead-link & anchor validator */
+	{
+		char tmp_dir[] = "/tmp/mde_linkval_XXXXXX";
+		TEST_ASSERT(mkdtemp(tmp_dir) != NULL, "Created temp dir for link validator test");
+		char main_md[PATH_MAX], sub_md[PATH_MAX];
+		snprintf(main_md, sizeof(main_md), "%s/index.md", tmp_dir);
+		snprintf(sub_md, sizeof(sub_md), "%s/chapter.md", tmp_dir);
+
+		write_text_file(sub_md, "# Chapter One\n\n## Details\n");
+		write_text_file(main_md,
+			"# Intro\n"
+			"\n"
+			"- [Good anchor](#intro)\n"
+			"- [Bad anchor](#missing-section)\n"
+			"- [Good file](chapter.md#details)\n"
+			"- [Bad file anchor](chapter.md#nope)\n"
+			"- [Missing file](does-not-exist.md)\n"
+			"- [External](https://example.com/404)\n"
+			"- `[Inline code](ignored.md)`\n"
+			"```\n"
+			"[In fence](also-ignored.md)\n"
+			"```\n"
+			"[refbad]: missing-ref.md\n");
+
+		Editor led;
+		editor_init(&led, main_md);
+		LinkIssue issues[16];
+		size_t total_checked = 0;
+		size_t broken = editor_validate_links(&led, issues, 16, &total_checked);
+		TEST_ASSERT(total_checked == 6,
+			    "Link validator checked 6 local/anchor links (ignoring external & code)");
+		TEST_ASSERT(broken == 4,
+			    "Link validator detected exactly 4 broken links/anchors");
+		TEST_ASSERT(broken >= 4 &&
+			    strcmp(issues[0].target, "#missing-section") == 0 &&
+			    strcmp(issues[1].target, "chapter.md#nope") == 0 &&
+			    strcmp(issues[2].target, "does-not-exist.md") == 0 &&
+			    strcmp(issues[3].target, "missing-ref.md") == 0,
+			    "Link validator reported exact broken targets in order");
+		editor_free(&led);
+
+		remove(main_md);
+		remove(sub_md);
+		rmdir(tmp_dir);
+	}
+}
+
 int main(void)
 {
 	setlocale(LC_ALL, "");
@@ -4383,6 +4604,7 @@ int main(void)
 	test_p2_parser_and_renderer();
 	test_p2_editor_structured_ux();
 	test_scroll_to_bottom_all_modes();
+	test_ux_themes_syntax_and_links();
 
 	printf("==========================================\n");
 	printf("Test Results: %d / %d tests passed (%.1f%%)\n",

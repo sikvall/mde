@@ -2,6 +2,7 @@
 """Non-interactive CLI, EPUB, and PTY smoke test suite for mde / md2epub."""
 
 import os
+import re
 import pty
 import select
 import shutil
@@ -32,16 +33,28 @@ def check(cond, msg):
         failed += 1
 
 
+def read_version_h():
+    vpath = os.path.join(ROOT, "src", "version.h")
+    with open(vpath, "r", encoding="utf-8") as f:
+        m = re.search(r'#define\s+MDE_VERSION_STRING\s+"([^"]+)"', f.read())
+    if not m:
+        raise RuntimeError(f"Could not parse MDE_VERSION_STRING from {vpath}")
+    return m.group(1)
+
+
 def test_cli():
     print("--- Testing CLI & Standalone md2epub Integration ---")
+    expected_ver = read_version_h()
     r = subprocess.run([MDE, "--version"], capture_output=True, text=True, timeout=5)
-    check(r.returncode == 0 and "0.2.2" in r.stdout, "mde --version exits 0 and prints 0.2.2")
+    check(r.returncode == 0 and expected_ver in r.stdout,
+          f"mde --version exits 0 and prints {expected_ver}")
 
     r = subprocess.run([MDE, "--no-such-flag"], capture_output=True, text=True, timeout=5)
     check(r.returncode != 0, "mde rejects unknown --no-such-flag with non-zero exit")
 
     r = subprocess.run([MD2EPUB, "--version"], capture_output=True, text=True, timeout=5)
-    check(r.returncode == 0 and "0.2.2" in r.stdout, "md2epub --version exits 0 and prints 0.2.2")
+    check(r.returncode == 0 and expected_ver in r.stdout,
+          f"md2epub --version exits 0 and prints {expected_ver}")
 
     tmpdir = tempfile.mkdtemp(prefix="mde_cli_test_")
     try:

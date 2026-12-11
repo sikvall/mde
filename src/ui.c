@@ -701,49 +701,149 @@ typedef struct {
 	const char *desc;
 } ShortcutHint;
 
-static const ShortcutHint s_hints_r1[] = {
-	{ "^G", "Help" },
-	{ "^O", "Write Out" },
-	{ "^W", "Where Is" },
-	{ "^K", "Cut" },
-	{ "^T", "Task" },
-	{ "^C", "Location" }
+typedef struct {
+	const char *group;
+	ShortcutHint items[6];
+} ShortcutHintRow;
+
+static const ShortcutHintRow s_hint_rows_edit[5] = {
+	{
+		"FILE",
+		{
+			{ "^S",  "Save" },
+			{ "^O",  "Save As" },
+			{ "^R",  "Open" },
+			{ "F5",  "Export" },
+			{ "^X",  "Exit" },
+			{ "^G",  "Help" }
+		}
+	},
+	{
+		"EDIT",
+		{
+			{ "M-U", "Undo" },
+			{ "M-E", "Redo" },
+			{ "M-A", "Mark" },
+			{ "^K",  "Cut" },
+			{ "M-6", "Copy" },
+			{ "^U",  "Paste" }
+		}
+	},
+	{
+		"NAV ",
+		{
+			{ "F9",  "Outline" },
+			{ "M-G", "Go Line" },
+			{ "M-M", "Jump" },
+			{ "F7",  "Follow" },
+			{ "F8",  "Back" },
+			{ "^C",  "Cursor" }
+		}
+	},
+	{
+		"MD  ",
+		{
+			{ "M-B", "Bold" },
+			{ "^T",  "Task" },
+			{ "M-Q", "Reflow" },
+			{ "F6",  "Link" },
+			{ "F4",  "Wrap" },
+			{ "M-I", "Meta" }
+		}
+	},
+	{
+		"MISC",
+		{
+			{ "^W",  "Find" },
+			{ "F3",  "Next" },
+			{ "M-R", "Replace" },
+			{ "F2",  "View" },
+			{ "M-D", "Stats" },
+			{ "F10", "Hints" }
+		}
+	}
 };
 
-static const ShortcutHint s_hints_r2[] = {
-	{ "^X", "Exit" },
-	{ "^R", "Read File" },
-	{ "^S", "Save" },
-	{ "^U", "Paste" },
-	{ "M-G", "Go Line" },
-	{ "F2", "View" }
+static const ShortcutHintRow s_hint_row_sel = {
+	"SEL ",
+	{
+		{ "^K",  "Cut" },
+		{ "M-6", "Copy" },
+		{ "M-Q", "Reflow" },
+		{ "Tab", "Indent" },
+		{ "M-{", "Unind" },
+		{ "Esc", "Clear" }
+	}
 };
 
-static const ShortcutHint s_hints_r3[] = {
-	{ "M-U", "Undo" },
-	{ "M-E", "Redo" },
-	{ "M-6", "Copy" },
-	{ "M-A", "Mark" },
-	{ "M-B", "Bold" },
-	{ "F5", "Export" }
+static const ShortcutHintRow s_hint_row_fmt = {
+	"FMT ",
+	{
+		{ "M-B", "Bold" },
+		{ "M-*", "Italic" },
+		{ "M-`", "Code" },
+		{ "M-S", "Strike" },
+		{ "F6",  "Link" },
+		{ "M-I", "Meta" }
+	}
 };
 
-static const ShortcutHint s_hints_r4[] = {
-	{ "F9", "Outline" },
-	{ "M-D", "Stats" },
-	{ "M-M", "Jump" },
-	{ "F7", "Follow" },
-	{ "M-Q", "Reflow" },
-	{ "F10", "Hints" }
-};
-
-static const ShortcutHint s_hints_r5[] = {
-	{ "F4", "Wrap" },
-	{ "F6", "Link" },
-	{ "F8", "Back" },
-	{ "M-I", "Metadata" },
-	{ "M-R", "Replace" },
-	{ "F3", "Find Next" }
+static const ShortcutHintRow s_hint_rows_preview[5] = {
+	{
+		"READ",
+		{
+			{ "F2",  "Edit" },
+			{ "F7",  "Follow" },
+			{ "F8",  "Back" },
+			{ "F9",  "Outline" },
+			{ "F5",  "Export" },
+			{ "^G",  "Help" }
+		}
+	},
+	{
+		"FIND",
+		{
+			{ "^W",  "Find" },
+			{ "F3",  "Next" },
+			{ "M-G", "Go Line" },
+			{ "^C",  "Cursor" },
+			{ "M-D", "Stats" },
+			{ "^X",  "Exit" }
+		}
+	},
+	{
+		"FILE",
+		{
+			{ "^R",  "Open" },
+			{ "^S",  "Save" },
+			{ "^O",  "Save As" },
+			{ "M-I", "Meta" },
+			{ "F4",  "Wrap" },
+			{ "F10", "Hints" }
+		}
+	},
+	{
+		"EDIT",
+		{
+			{ "M-U", "Undo" },
+			{ "M-E", "Redo" },
+			{ "M-A", "Mark" },
+			{ "^K",  "Cut" },
+			{ "M-6", "Copy" },
+			{ "^U",  "Paste" }
+		}
+	},
+	{
+		"MD  ",
+		{
+			{ "M-B", "Bold" },
+			{ "^T",  "Task" },
+			{ "M-Q", "Reflow" },
+			{ "F6",  "Link" },
+			{ "M-M", "Jump" },
+			{ "M-R", "Replace" }
+		}
+	}
 };
 
 /** @brief Compute the number of bottom shortcut hint rows appropriate for screen_rows. */
@@ -757,33 +857,126 @@ int ui_get_shortcut_hint_rows(int screen_rows)
 	return 0;
 }
 
-/** @brief Render the bottom Nano-style shortcut hint rows with reverse-video key badges. */
-static void draw_shortcut_hints(int screen_cols, int start_y, int num_rows)
+/** @brief Compute active shortcut hint rows honoring ed->hint_bar_mode and show_keybindings. */
+int ui_get_active_hint_rows(const Editor *ed, int screen_rows)
+{
+	if (!ed || !ed->show_keybindings || ed->hint_bar_mode == HINT_BAR_HIDDEN) {
+		return 0;
+	}
+	int max_rows = ui_get_shortcut_hint_rows(screen_rows);
+	if (ed->hint_bar_mode == HINT_BAR_COMPACT && max_rows > 2) {
+		return 2;
+	}
+	return max_rows;
+}
+
+/** @brief Populate the active 5-row context-aware shortcut table for ed. */
+static void get_context_hint_rows(const Editor *ed, const ShortcutHintRow *rows[5])
+{
+	bool is_preview = (ed && ed->view_mode == VIEW_PREVIEW);
+	bool has_sel = (ed && editor_has_selection(ed));
+
+	if (is_preview) {
+		for (int i = 0; i < 5; ++i) rows[i] = &s_hint_rows_preview[i];
+		if (has_sel) {
+			rows[3] = &s_hint_row_sel;
+			rows[4] = &s_hint_row_fmt;
+		}
+	} else {
+		for (int i = 0; i < 5; ++i) rows[i] = &s_hint_rows_edit[i];
+		if (has_sel) {
+			rows[1] = &s_hint_row_sel;
+			rows[3] = &s_hint_row_fmt;
+		}
+	}
+}
+
+/** @brief Hit-test a mouse click against the bottom shortcut hint bar and return the key label. */
+const char *ui_hit_test_shortcut_hint(const Editor *ed, int click_x, int click_y)
+{
+	if (!ed || ed->screen_rows <= 0 || ed->screen_cols <= 2) return NULL;
+	int num_rows = ui_get_active_hint_rows(ed, ed->screen_rows);
+	if (num_rows <= 0) return NULL;
+
+	int start_y = ed->screen_rows - num_rows;
+	if (click_y < start_y || click_y >= ed->screen_rows) return NULL;
+	int r = click_y - start_y;
+	if (r < 0 || r >= num_rows || r >= 5) return NULL;
+
+	bool show_group = (ed->screen_cols >= 68);
+	int prefix_w = show_group ? 7 : 0;
+	if (click_x < prefix_w || click_x >= ed->screen_cols) return NULL;
+
+	int avail_cols = ed->screen_cols - prefix_w;
+	int num_items = 6;
+	int col_w = avail_cols / num_items;
+	if (col_w < 10) col_w = 10;
+
+	int idx = (click_x - prefix_w) / col_w;
+	if (idx < 0 || idx >= num_items) return NULL;
+
+	const ShortcutHintRow *rows[5];
+	get_context_hint_rows(ed, rows);
+	return rows[r]->items[idx].key;
+}
+
+/** @brief Render context-aware grouped shortcut hint rows with aligned reverse-video key badges. */
+static void draw_shortcut_hints(const Editor *ed, int screen_cols, int start_y, int num_rows)
 {
 	if (num_rows <= 0 || screen_cols <= 2) return;
 	if (num_rows > 5) num_rows = 5;
-	const ShortcutHint *all_rows[5] = { s_hints_r1, s_hints_r2, s_hints_r3, s_hints_r4, s_hints_r5 };
+
+	bool is_preview = (ed && ed->view_mode == VIEW_PREVIEW);
+	const ShortcutHintRow *rows[5];
+	get_context_hint_rows(ed, rows);
+
+	/* Reserve left category column (" FILE │") on standard widths (>= 68 cols) */
+	bool show_group = (screen_cols >= 68);
+	int prefix_w = show_group ? 7 : 0;
+	int avail_cols = screen_cols - prefix_w;
+	int num_items = 6;
+	int col_w = avail_cols / num_items;
+	if (col_w < 10) col_w = 10;
 
 	for (int r = 0; r < num_rows; ++r) {
 		int y = start_y + r;
 		move(y, 0);
 		clrtoeol();
 
-		int num_items = 6;
-		int col_w = screen_cols / num_items;
-		if (col_w < 10) col_w = 10;
+		const ShortcutHintRow *row = rows[r];
+
+		if (show_group) {
+			/* Highlight active context rows (READ / SEL / FMT); dim standard group tags */
+			bool highlight_group = (row == &s_hint_row_sel || row == &s_hint_row_fmt ||
+						(is_preview && r == 0));
+			if (highlight_group) {
+				attron(COLOR_PAIR(CP_HELP_KEY) | A_BOLD);
+				mvaddnstr(y, 1, row->group, 4);
+				attroff(COLOR_PAIR(CP_HELP_KEY) | A_BOLD);
+			} else {
+				attron(COLOR_PAIR(CP_LINE_NUM) | A_DIM);
+				mvaddnstr(y, 1, row->group, 4);
+				attroff(COLOR_PAIR(CP_LINE_NUM) | A_DIM);
+			}
+
+			attron(COLOR_PAIR(CP_DIVIDER) | A_DIM);
+			mvaddstr(y, 6, "│");
+			attroff(COLOR_PAIR(CP_DIVIDER) | A_DIM);
+		}
 
 		for (int i = 0; i < num_items; ++i) {
-			int x = i * col_w;
+			int x = prefix_w + i * col_w;
 			if (x + 2 >= screen_cols) break;
 
-			const ShortcutHint *h = &all_rows[r][i];
-			int kw = (int)strlen(h->key);
+			const ShortcutHint *h = &row->items[i];
+			char key_buf[8];
+			snprintf(key_buf, sizeof(key_buf), "%3s", h->key);
+			int kw = (int)strlen(key_buf);
 			if (x + 1 + kw >= screen_cols) break;
 
-			/* Render key badge (inverted bold) */
+			/* Render fixed-width key badge (inverted bold) */
 			attron(COLOR_PAIR(CP_STATUS_BAR_ACCENT) | A_REVERSE | A_BOLD);
-			mvaddnstr(y, x + 1, h->key, screen_cols - (x + 1));
+			mvaddnstr(y, x + 1, key_buf, screen_cols - (x + 1));
 			attroff(COLOR_PAIR(CP_STATUS_BAR_ACCENT) | A_REVERSE | A_BOLD);
 
 			/* Render description (strictly clipped so bottom row never wraps) */
@@ -842,7 +1035,7 @@ void ui_draw(Editor *ed)
 		return;
 	}
 
-	int num_hint_rows = (ed && ed->show_keybindings) ? ui_get_shortcut_hint_rows(rows) : 0;
+	int num_hint_rows = ui_get_active_hint_rows(ed, rows);
 	int status_bar_y = rows - num_hint_rows - 1;
 	int body_height = status_bar_y;
 	if (body_height < 1) body_height = 1;
@@ -911,7 +1104,7 @@ void ui_draw(Editor *ed)
 
 	draw_status_bar(ed, rows, cols, status_bar_y);
 	if (num_hint_rows > 0) {
-		draw_shortcut_hints(cols, status_bar_y + 1, num_hint_rows);
+		draw_shortcut_hints(ed, cols, status_bar_y + 1, num_hint_rows);
 	}
 
 	/* Position terminal hardware cursor directly on screen */

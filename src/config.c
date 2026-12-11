@@ -5,6 +5,7 @@
 
 #define _POSIX_C_SOURCE 200809L
 #include "config.h"
+#include "theme.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,6 +51,8 @@ void config_init_defaults(MdeConfig *cfg)
 	cfg->make_backup = true;
 	cfg->view_mode = 0;
 	cfg->show_keybindings = true;
+	cfg->hint_bar_mode = HINT_BAR_FULL;
+	cfg->theme_id = 0;
 }
 
 /**
@@ -171,7 +174,31 @@ bool config_load(MdeConfig *cfg)
 				cfg->view_mode = v;
 			}
 		} else if (strcmp(key, "show_keybindings") == 0) {
-			(void)parse_strict_bool(val, &cfg->show_keybindings);
+			bool sb = true;
+			if (parse_strict_bool(val, &sb)) {
+				cfg->show_keybindings = sb;
+				if (!sb) {
+					cfg->hint_bar_mode = HINT_BAR_HIDDEN;
+				} else if (cfg->hint_bar_mode == HINT_BAR_HIDDEN) {
+					cfg->hint_bar_mode = HINT_BAR_FULL;
+				}
+			}
+		} else if (strcmp(key, "hint_bar_mode") == 0) {
+			if (strcasecmp(val, "full") == 0 || strcmp(val, "2") == 0) {
+				cfg->hint_bar_mode = HINT_BAR_FULL;
+				cfg->show_keybindings = true;
+			} else if (strcasecmp(val, "compact") == 0 || strcmp(val, "1") == 0) {
+				cfg->hint_bar_mode = HINT_BAR_COMPACT;
+				cfg->show_keybindings = true;
+			} else if (strcasecmp(val, "hidden") == 0 || strcasecmp(val, "off") == 0 || strcmp(val, "0") == 0) {
+				cfg->hint_bar_mode = HINT_BAR_HIDDEN;
+				cfg->show_keybindings = false;
+			}
+		} else if (strcmp(key, "theme") == 0) {
+			ThemeId tid = THEME_DEFAULT;
+			if (theme_parse_name(val, &tid)) {
+				cfg->theme_id = (int)tid;
+			}
 		}
 	}
 
@@ -195,6 +222,10 @@ bool config_save(const MdeConfig *cfg)
 	if (cfg->wrap_mode == WRAP_MODE_HARD) mode_str = "hard";
 	else if (cfg->wrap_mode == WRAP_MODE_OFF) mode_str = "off";
 
+	const char *hint_str = "full";
+	if (cfg->hint_bar_mode == HINT_BAR_COMPACT) hint_str = "compact";
+	else if (cfg->hint_bar_mode == HINT_BAR_HIDDEN || !cfg->show_keybindings) hint_str = "hidden";
+
 	bool ok = true;
 	if (fprintf(f, "# mde configuration\n") < 0 ||
 		fprintf(f, "wrap_mode=%s\n", mode_str) < 0 ||
@@ -203,6 +234,8 @@ bool config_save(const MdeConfig *cfg)
 		fprintf(f, "make_backup=%s\n", cfg->make_backup ? "true" : "false") < 0 ||
 		fprintf(f, "view_mode=%d\n", cfg->view_mode) < 0 ||
 		fprintf(f, "show_keybindings=%s\n", cfg->show_keybindings ? "true" : "false") < 0 ||
+		fprintf(f, "hint_bar_mode=%s\n", hint_str) < 0 ||
+		fprintf(f, "theme=%s\n", theme_name((ThemeId)cfg->theme_id)) < 0 ||
 		fflush(f) != 0) {
 		ok = false;
 	}

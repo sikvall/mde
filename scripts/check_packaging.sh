@@ -13,7 +13,10 @@ BUILDDIR_ABS=$(cd "$BUILDDIR" && pwd)
 BIN_DIR_ABS=$(mkdir -p "$BIN_DIR" && cd "$BIN_DIR" && pwd)
 
 VERSION=$(awk -F'"' '/#define[[:space:]]+MDE_VERSION_STRING/{print $2; exit}' "$SRCDIR_ABS/src/version.h")
-: "${VERSION:=0.2.2}"
+if [ -z "$VERSION" ]; then
+    echo "Error: could not parse MDE_VERSION_STRING from $SRCDIR_ABS/src/version.h" >&2
+    exit 1
+fi
 
 PASS=0
 FAIL=0
@@ -188,7 +191,33 @@ else
 fi
 
 echo ""
-echo "--- 5. Simulating Distro Configure & Destdir Build Profiles ---"
+echo "--- 5. Testing GitHub Release Directory (make release) ---"
+make -C "$BUILDDIR_ABS" release
+rel_dir="$BUILDDIR_ABS/mde-${VERSION}"
+if [ -d "$rel_dir" ] && \
+   [ -f "$rel_dir/mde-${VERSION}.tar.gz" ] && \
+   [ -f "$rel_dir/mde-${VERSION}.tgz" ] && \
+   [ -f "$rel_dir/README.md" ] && \
+   [ -f "$rel_dir/MANUAL.md" ] && \
+   [ -f "$rel_dir/CHANGELOG.md" ] && \
+   [ -f "$rel_dir/RELEASE_NOTES.md" ] && \
+   ( [ -f "$rel_dir/LICENSE" ] || [ -f "$rel_dir/LICENSE.md" ] ) && \
+   [ -f "$rel_dir/docs/man/mde.1" ] && \
+   [ -f "$rel_dir/docs/man/md2epub.1" ] && \
+   [ -d "$rel_dir/docs/examples" ] && \
+   [ -f "$rel_dir/SHA256SUMS" ]; then
+    ok "Release directory mde-${VERSION}/ contains tarballs, docs, man pages, examples, and SHA256SUMS"
+    if (cd "$rel_dir" && sha256sum -c SHA256SUMS >/dev/null); then
+        ok "Release directory SHA256SUMS verified"
+    else
+        fail "Release directory SHA256SUMS verification failed"
+    fi
+else
+    fail "Release directory mde-${VERSION}/ missing expected artifacts"
+fi
+
+echo ""
+echo "--- 6. Simulating Distro Configure & Destdir Build Profiles ---"
 simulate_profile() {
     local name="$1"
     shift

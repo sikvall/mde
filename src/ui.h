@@ -185,6 +185,35 @@ bool ui_file_dialog(Editor *ed, FileDialogMode mode, char *out_path, size_t max_
 int ui_get_shortcut_hint_rows(int screen_rows);
 
 /**
+ * @brief Determine active bottom shortcut hint rows honoring ed->hint_bar_mode and show_keybindings.
+ *
+ * @param ed Pointer to Editor instance (may be NULL).
+ * @param screen_rows Screen height in rows.
+ * @return Active hint rows (0 when hidden, up to 2 in compact mode, up to 5 in full mode).
+ */
+int ui_get_active_hint_rows(const Editor *ed, int screen_rows);
+
+/**
+ * @brief Hit-test a mouse click (click_x, click_y) against the rendered bottom shortcut hint bar.
+ *
+ * @param ed Pointer to Editor instance.
+ * @param click_x Screen X coordinate.
+ * @param click_y Screen Y coordinate.
+ * @return The clicked shortcut key label (e.g. "^S", "F2", "M-U"), or NULL if outside any hint.
+ */
+const char *ui_hit_test_shortcut_hint(const Editor *ed, int click_x, int click_y);
+
+/**
+ * @brief Display a scrollable modal dialog listing broken local file links and missing #anchors.
+ *
+ * Pressing Enter jumps the cursor directly to the offending link.
+ *
+ * @param ed Pointer to the Editor instance.
+ * @return true if the user jumped to a broken link, false otherwise.
+ */
+bool ui_show_link_validator(Editor *ed);
+
+/**
  * @brief Display a centered popup dialog with three overlay tabs:
  *        Tab 1: Editor cheatsheet (keys, shortcuts, navigation).
  *        Tab 2: Markdown syntax guide (all Markdown constructs and tips).

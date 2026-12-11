@@ -1,4 +1,4 @@
-.TH MDE 1 "December 2026" "mde 0.2.2" "User Commands"
+.TH MDE 1 "December 2026" "mde 0.3.0" "User Commands"
 .SH NAME
 mde \- full-screen text-mode Markdown editor
 .SH SYNOPSIS
@@ -25,10 +25,10 @@ description, build date/time, author, and maintainer), then exit.
 .TP
 .BR \-w " " \fISPEC\fR ", " \-\-wrap " " \fISPEC\fR ", " \-\-wrap=\fISPEC\fR
 Set the line wrapping mode or column limit at startup.
-\fISPEC\fR may be \fBhard\fR (default automatic line breaking at column limit, default 68),
-\fBsoft\fR (visual soft-wrapping without physical newlines), \fBoff\fR (or \fBnone\fR /
+\fISPEC\fR may be \fBsoft\fR (default visual soft-wrapping without physical newlines),
+\fBhard\fR (automatic line breaking at column limit, default 68), \fBoff\fR (or \fBnone\fR /
 \fB0\fR) to disable wrapping, or an integer between \fB20\fR and \fB255\fR for hard wrapping.
-Defaults to \fBhard\fR at \fB68\fR columns (unless overridden by \fI~/.config/mde/config\fR).
+Defaults to \fBsoft\fR (unless overridden by \fI~/.config/mde/config\fR).
 .TP
 .B \-\-
 End of command-line options; treat subsequent arguments as file paths (allowing filenames beginning with \fB\-\fR).
@@ -120,7 +120,8 @@ document's YAML front matter and included in EPUB exports.
 .B Alt+.
 Open the Settings & Preferences modal to configure wrap mode, wrap column
 (\fB0\fR or \fB20\fR\-\fB255\fR), tab/indent size (\fB1\fR\-\fB8\fR), tilde
-backup creation, shortcut hint rows, and case-sensitive/regex search defaults.
+backup creation, shortcut hint bar mode (Full/Compact/Hidden), built-in color
+theme, and case-sensitive/regex search defaults.
 Saving persists settings to \fI~/.config/mde/config\fR.
 .TP
 .BR F6 " or " Alt+H
@@ -143,6 +144,11 @@ position.
 Open the Document Outline modal listing all Markdown headings (H1\-H6) to jump
 directly to any section.
 .TP
+.B Alt+V
+Run the Dead-Link & Anchor Validator scanning all inline and reference local
+links and \fB#heading\fR anchors, opening a jump-to-line modal for any broken
+targets.
+.TP
 .B Alt+D
 Display live document and active selection statistics (lines, words, total
 characters, non-whitespace characters, and estimated reading time).
@@ -152,15 +158,16 @@ Jump to matching bracket \fB()\fR, \fB[]\fR, \fB{}\fR, \fB<>\fR, or Markdown
 delimiter pair (\fB**\fR, \fB~~\fR, \fB`\fR, \fB```\fR, \fB*\fR/\fB_\fR).
 .TP
 .BR F10 " / " F12 " / " Alt+K
-Toggle visibility of the bottom shortcut hint rows (hide/show) to maximize
-editing screen area (persisted in configuration).
+Cycle bottom shortcut hint bar modes: \fBFull\fR (5 grouped rows) \(->
+\fBCompact\fR (2 rows) \(-> \fBHidden\fR (0 rows), persisted in configuration.
+Hint badges are also clickable with the mouse.
 .TP
 .BR F2 " or " Alt+P
 Cycle view modes: Split View, In-Place Rich View, Fullscreen Rendered View.
 .TP
 .BR F4 " or " Alt+L
-Cycle line wrap modes: \fBHard\fR (default, automatic
-line breaks at column 68) \(-> \fBOff\fR (no wrapping) \(-> \fBSoft\fR (visual wrapping).
+Cycle line wrap modes: \fBSoft\fR (default, visual wrapping) \(->
+\fBHard\fR (automatic line breaks at column 68) \(-> \fBOff\fR (no wrapping).
 .TP
 .B Ctrl+L
 Refresh and redraw the screen.

@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <ctype.h>
 
 /** @brief Initialize an empty MdParsedLine structure. */
@@ -537,6 +538,308 @@ void md_promote_table_header(MdParsedLine *pl)
 	}
 }
 
+typedef enum {
+	CODE_LANG_NONE = 0,
+	CODE_LANG_C,
+	CODE_LANG_SH,
+	CODE_LANG_PY,
+	CODE_LANG_JSON,
+	CODE_LANG_HTML
+} CodeLangKind;
+
+static CodeLangKind detect_code_lang(const char *lang)
+{
+	if (!lang || !lang[0]) return CODE_LANG_NONE;
+	if (strcasecmp(lang, "c") == 0 || strcasecmp(lang, "h") == 0 ||
+	    strcasecmp(lang, "cpp") == 0 || strcasecmp(lang, "c++") == 0 ||
+	    strcasecmp(lang, "cc") == 0 || strcasecmp(lang, "cxx") == 0 ||
+	    strcasecmp(lang, "hpp") == 0) {
+		return CODE_LANG_C;
+	}
+	if (strcasecmp(lang, "sh") == 0 || strcasecmp(lang, "bash") == 0 ||
+	    strcasecmp(lang, "zsh") == 0 || strcasecmp(lang, "shell") == 0) {
+		return CODE_LANG_SH;
+	}
+	if (strcasecmp(lang, "python") == 0 || strcasecmp(lang, "py") == 0 ||
+	    strcasecmp(lang, "python3") == 0) {
+		return CODE_LANG_PY;
+	}
+	if (strcasecmp(lang, "json") == 0 || strcasecmp(lang, "jsonc") == 0) {
+		return CODE_LANG_JSON;
+	}
+	if (strcasecmp(lang, "html") == 0 || strcasecmp(lang, "htm") == 0 ||
+	    strcasecmp(lang, "xml") == 0 || strcasecmp(lang, "xhtml") == 0 ||
+	    strcasecmp(lang, "svg") == 0) {
+		return CODE_LANG_HTML;
+	}
+	return CODE_LANG_NONE;
+}
+
+static bool word_in_list(const char *w, size_t wlen, const char *const *list)
+{
+	for (size_t i = 0; list[i] != NULL; ++i) {
+		if (strlen(list[i]) == wlen && memcmp(w, list[i], wlen) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool is_ident_start(unsigned char c)
+{
+	return (isalpha(c) || c == '_');
+}
+
+static bool is_ident_char(unsigned char c)
+{
+	return (isalnum(c) || c == '_');
+}
+
+static void emit_code_plain(MdParsedLine *out_line, size_t *plain_start, size_t pos)
+{
+	if (pos > *plain_start) {
+		md_parsed_line_add_span(out_line, *plain_start, pos, MD_CODE_BLOCK_LINE);
+	}
+}
+
+/** @brief Tokenize a single fenced code block line into syntax-highlighted spans. */
+static void md_tokenize_code_line(const char *line, size_t len, const char *lang,
+				  MdParsedLine *out_line)
+{
+	if (!out_line) return;
+	if (len == 0) {
+		md_parsed_line_add_span(out_line, 0, 0, MD_CODE_BLOCK_LINE);
+		return;
+	}
+
+	CodeLangKind kind = detect_code_lang(lang);
+	if (kind == CODE_LANG_NONE) {
+		md_parsed_line_add_span(out_line, 0, len, MD_CODE_BLOCK_LINE);
+		return;
+	}
+
+	static const char *const s_c_kw[] = {
+		"if", "else", "for", "while", "do", "switch", "case", "default",
+		"break", "continue", "return", "struct", "enum", "union", "typedef",
+		"sizeof", "static", "const", "extern", "inline", "volatile", "goto",
+		"NULL", "true", "false", "class", "public", "private", "namespace",
+		"nullptr", "auto", NULL
+	};
+	static const char *const s_c_types[] = {
+		"void", "int", "char", "short", "long", "float", "double", "bool",
+		"unsigned", "signed", "size_t", "ssize_t", "uint8_t", "uint16_t",
+		"uint32_t", "uint64_t", "int32_t", "int64_t", "FILE", NULL
+	};
+	static const char *const s_sh_kw[] = {
+		"if", "then", "else", "elif", "fi", "for", "in", "do", "done",
+		"while", "until", "case", "esac", "function", "return", "exit",
+		"local", "export", "set", "unset", "readonly", "echo", "printf",
+		"cd", "test", "true", "false", NULL
+	};
+	static const char *const s_py_kw[] = {
+		"def", "class", "if", "elif", "else", "for", "while", "in", "not",
+		"and", "or", "is", "return", "yield", "import", "from", "as",
+		"try", "except", "finally", "raise", "with", "pass", "break",
+		"continue", "lambda", "async", "await", "True", "False", "None",
+		"self", NULL
+	};
+	static const char *const s_json_kw[] = {
+		"true", "false", "null", NULL
+	};
+
+	size_t i = 0;
+	size_t plain_start = 0;
+
+	/* Leading C preprocessor directive (#include, #define, etc.) */
+	if (kind == CODE_LANG_C) {
+		size_t ws = 0;
+		while (ws < len && (line[ws] == ' ' || line[ws] == '\t')) ws++;
+		if (ws < len && line[ws] == '#') {
+			size_t end = ws + 1;
+			while (end < len && is_ident_char((unsigned char)line[end])) end++;
+			emit_code_plain(out_line, &plain_start, ws);
+			md_parsed_line_add_span(out_line, ws, end, MD_CODE_TYPE);
+			i = end;
+			plain_start = i;
+		}
+	}
+
+	while (i < len) {
+		unsigned char c = (unsigned char)line[i];
+
+		/* HTML / XML tags & comments */
+		if (kind == CODE_LANG_HTML) {
+			if (c == '<' && i + 3 < len && memcmp(line + i, "<!--", 4) == 0) {
+				size_t end = i + 4;
+				while (end + 2 < len && memcmp(line + end, "-->", 3) != 0) end++;
+				end = (end + 2 < len) ? (end + 3) : len;
+				emit_code_plain(out_line, &plain_start, i);
+				md_parsed_line_add_span(out_line, i, end, MD_CODE_COMMENT);
+				i = end;
+				plain_start = i;
+				continue;
+			}
+			if (c == '<') {
+				size_t p = i + 1;
+				if (p < len && (line[p] == '/' || line[p] == '!')) p++;
+				size_t name_start = p;
+				while (p < len && (isalnum((unsigned char)line[p]) || line[p] == '-' || line[p] == ':' || line[p] == '_')) {
+					p++;
+				}
+				if (p > name_start) {
+					emit_code_plain(out_line, &plain_start, name_start);
+					md_parsed_line_add_span(out_line, name_start, p, MD_CODE_KEYWORD);
+					i = p;
+					plain_start = i;
+					continue;
+				}
+			}
+			if (c == '"' || c == '\'') {
+				char q = (char)c;
+				size_t end = i + 1;
+				while (end < len && line[end] != q) end++;
+				if (end < len) end++;
+				emit_code_plain(out_line, &plain_start, i);
+				md_parsed_line_add_span(out_line, i, end, MD_CODE_STRING);
+				i = end;
+				plain_start = i;
+				continue;
+			}
+			i++;
+			continue;
+		}
+
+		/* Line comments */
+		if ((kind == CODE_LANG_C || kind == CODE_LANG_JSON) &&
+		    c == '/' && i + 1 < len && line[i + 1] == '/') {
+			emit_code_plain(out_line, &plain_start, i);
+			md_parsed_line_add_span(out_line, i, len, MD_CODE_COMMENT);
+			plain_start = len;
+			break;
+		}
+		if (kind == CODE_LANG_C && c == '/' && i + 1 < len && line[i + 1] == '*') {
+			size_t end = i + 2;
+			while (end + 1 < len && !(line[end] == '*' && line[end + 1] == '/')) end++;
+			end = (end + 1 < len) ? (end + 2) : len;
+			emit_code_plain(out_line, &plain_start, i);
+			md_parsed_line_add_span(out_line, i, end, MD_CODE_COMMENT);
+			i = end;
+			plain_start = i;
+			continue;
+		}
+		if ((kind == CODE_LANG_SH || kind == CODE_LANG_PY) && c == '#') {
+			emit_code_plain(out_line, &plain_start, i);
+			md_parsed_line_add_span(out_line, i, len, MD_CODE_COMMENT);
+			plain_start = len;
+			break;
+		}
+
+		/* String / character literals */
+		if (c == '"' || (c == '\'' && kind != CODE_LANG_JSON)) {
+			char q = (char)c;
+			size_t end = i + 1;
+			while (end < len) {
+				if (line[end] == '\\' && end + 1 < len && q != '\'') {
+					end += 2;
+					continue;
+				}
+				if (line[end] == '\\' && end + 1 < len && kind != CODE_LANG_SH) {
+					end += 2;
+					continue;
+				}
+				if (line[end] == q) {
+					end++;
+					break;
+				}
+				end++;
+			}
+			MdTokenType tok = MD_CODE_STRING;
+			if (kind == CODE_LANG_JSON) {
+				size_t k = end;
+				while (k < len && (line[k] == ' ' || line[k] == '\t')) k++;
+				if (k < len && line[k] == ':') {
+					tok = MD_CODE_TYPE;
+				}
+			}
+			emit_code_plain(out_line, &plain_start, i);
+			md_parsed_line_add_span(out_line, i, end, tok);
+			i = end;
+			plain_start = i;
+			continue;
+		}
+
+		/* Shell variables ($VAR / ${VAR}) */
+		if (kind == CODE_LANG_SH && c == '$' && i + 1 < len) {
+			size_t end = i + 1;
+			if (line[end] == '{') {
+				end++;
+				while (end < len && line[end] != '}') end++;
+				if (end < len) end++;
+			} else {
+				while (end < len && is_ident_char((unsigned char)line[end])) end++;
+			}
+			if (end > i + 1) {
+				emit_code_plain(out_line, &plain_start, i);
+				md_parsed_line_add_span(out_line, i, end, MD_CODE_TYPE);
+				i = end;
+				plain_start = i;
+				continue;
+			}
+		}
+
+		/* Numbers */
+		if (isdigit(c) && (i == 0 || !is_ident_char((unsigned char)line[i - 1]))) {
+			size_t end = i + 1;
+			if (c == '0' && end < len && (line[end] == 'x' || line[end] == 'X')) {
+				end++;
+				while (end < len && isxdigit((unsigned char)line[end])) end++;
+			} else {
+				while (end < len && (isdigit((unsigned char)line[end]) || line[end] == '.')) end++;
+			}
+			while (end < len && (line[end] == 'u' || line[end] == 'U' || line[end] == 'l' || line[end] == 'L' || line[end] == 'f')) {
+				end++;
+			}
+			emit_code_plain(out_line, &plain_start, i);
+			md_parsed_line_add_span(out_line, i, end, MD_CODE_NUMBER);
+			i = end;
+			plain_start = i;
+			continue;
+		}
+
+		/* Identifiers & keywords */
+		if (is_ident_start(c)) {
+			size_t end = i + 1;
+			while (end < len && is_ident_char((unsigned char)line[end])) end++;
+			size_t wlen = end - i;
+			MdTokenType tok = MD_CODE_BLOCK_LINE;
+			if (kind == CODE_LANG_C) {
+				if (word_in_list(line + i, wlen, s_c_kw)) tok = MD_CODE_KEYWORD;
+				else if (word_in_list(line + i, wlen, s_c_types)) tok = MD_CODE_TYPE;
+			} else if (kind == CODE_LANG_SH) {
+				if (word_in_list(line + i, wlen, s_sh_kw)) tok = MD_CODE_KEYWORD;
+			} else if (kind == CODE_LANG_PY) {
+				if (word_in_list(line + i, wlen, s_py_kw)) tok = MD_CODE_KEYWORD;
+			} else if (kind == CODE_LANG_JSON) {
+				if (word_in_list(line + i, wlen, s_json_kw)) tok = MD_CODE_KEYWORD;
+			}
+			if (tok != MD_CODE_BLOCK_LINE) {
+				emit_code_plain(out_line, &plain_start, i);
+				md_parsed_line_add_span(out_line, i, end, tok);
+				plain_start = end;
+			}
+			i = end;
+			continue;
+		}
+
+		i++;
+	}
+
+	emit_code_plain(out_line, &plain_start, len);
+	if (out_line->span_count == 0) {
+		md_parsed_line_add_span(out_line, 0, len, MD_CODE_BLOCK_LINE);
+	}
+}
+
 /** @brief Lex a single Markdown line using explicit MdFenceState (exact fence char/length matching). */
 void md_parse_line_state(const char *line, size_t len,
 						 MdFenceState *state, MdParsedLine *out_line)
@@ -583,7 +886,7 @@ void md_parse_line_state(const char *line, size_t len,
 			if (state->code_lang[0]) {
 				snprintf(out_line->code_lang, sizeof(out_line->code_lang), "%s", state->code_lang);
 			}
-			md_parsed_line_add_span(out_line, 0, len, MD_CODE_BLOCK_LINE);
+			md_tokenize_code_line(line, len, state->code_lang, out_line);
 			return;
 		} else {
 			/* Opening code block fence (backtick info strings cannot contain backticks) */
@@ -635,7 +938,7 @@ void md_parse_line_state(const char *line, size_t len,
 		if (state->code_lang[0]) {
 			snprintf(out_line->code_lang, sizeof(out_line->code_lang), "%s", state->code_lang);
 		}
-		md_parsed_line_add_span(out_line, 0, len, MD_CODE_BLOCK_LINE);
+		md_tokenize_code_line(line, len, state->code_lang, out_line);
 		return;
 	}
 

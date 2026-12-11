@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 - 2026-12-11
+- Reorganized the 5-row bottom shortcut hint bar into context-aware, clickable grouped categories (`FILE`, `EDIT`, `NAV`, `MD`, `MISC`, switching automatically to `READ`/`FIND` in Preview mode and `SEL`/`FMT` when text is selected) with aligned fixed-width key badges.
+- Upgraded `F10` / `F12` / `Alt+K` to a 3-state hint bar cycle (`Full` 5 rows → `Compact` 2 rows → `Hidden`), persisted via `hint_bar_mode` in `~/.config/mde/config`.
+- Added 6 built-in color themes (`Default`, `Solarized Dark`, `Solarized Light`, `Nord`, `Gruvbox Dark`, `High Contrast`) selectable with live preview in Settings (`Alt+.`) and persisted via `theme`.
+- Added fenced code block syntax highlighting for `c`/`cpp`, `sh`/`bash`, `python`, `json`, and `html`/`xml` in both the editor and live preview panes.
+- Added an interactive Dead-Link & Heading Anchor Validator modal (`Alt+V`) scanning inline and reference local links and `#heading` anchors with jump-to-line navigation.
+- Set default line wrapping to responsive visual Soft wrap (`WRAP_MODE_SOFT`), opened existing non-empty files directly in Reading (`VIEW_PREVIEW`) mode, and improved bottom-of-document scrolling across all view modes.
+- Upgraded `make release` to build all available distro packages and tarballs, auto-extract `RELEASE_NOTES.md`, bundle all documentation, and generate a verified `SHA256SUMS` manifest inside `mde-0.3.0/`.
+
 ## 0.2.2 - 2026-12-10
 - Hardened buffer memory safety, atomic backups and autosaves, async-signal-safe shutdown, undo grouping, configuration validation, and CLI option parsing.
 - Fixed trailing empty line and CRLF line-ending preservation across saves and autosaves.

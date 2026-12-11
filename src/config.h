@@ -27,6 +27,8 @@ typedef struct {
 	bool make_backup;      /**< Whether to generate Emacs-style backup files (~) */
 	int view_mode;         /**< Initial editor view mode (0=Editor, 1=Split, 2=Preview) */
 	bool show_keybindings; /**< Whether bottom shortcut hint rows are displayed */
+	HintBarMode hint_bar_mode; /**< Bottom shortcut bar mode (Full, Compact, Hidden) */
+	int theme_id;          /**< Active color theme identifier (ThemeId) */
 } MdeConfig;
 
 /**

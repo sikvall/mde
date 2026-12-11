@@ -30,8 +30,9 @@ For a complete interactive walkthrough, open [MANUAL.md](MANUAL.md) inside `mde`
 ## Features
 
 - Three view modes (`F2` / `Alt+P`): Dual-Pane Split, In-Place Rich, and Fullscreen Rendered Preview.
-- Nano-compatible keybindings with toggleable bottom shortcut hint rows (`F10` / `F12` / `Alt+K`) and a 3-tab interactive help overlay (`F1` / `Ctrl+G`).
-- Three line-wrap modes (`F4` / `Alt+L`): Hard wrap (default 68 columns), Off (horizontal scroll), and visual Soft wrap, plus Markdown-aware reflow/unflow (`M-q` / `Alt+J`).
+- Nano-compatible keybindings with context-aware, clickable grouped bottom shortcut rows (`F10` cycles Full / Compact / Hidden) and a 3-tab interactive help overlay (`F1` / `Ctrl+G`).
+- Three line-wrap modes (`F4` / `Alt+L`): Soft wrap (default), Hard wrap (68 columns), and Off (horizontal scroll), plus Markdown-aware reflow/unflow (`M-q` / `Alt+J`).
+- Fenced code block syntax highlighting (`c`, `sh`/`bash`, `python`, `json`, `html`/`xml`), dead-link & `#anchor` validator (`Alt+V`), and 6 built-in color themes selectable in Settings (`Alt+.`).
 - Markdown authoring helpers: smart list continuation, task checkboxes (`Ctrl+T`), inline formatting (`Alt+B`, `Alt+*`, `Alt+C`, `Alt+S`), ATX heading cycling (`Alt+#`, `Alt+1`–`5`), Table of Contents generation (`Alt+N`), pipe table cell navigation (`Tab`/`Shift+Tab`), and bracket/delimiter jumping (`M-M` / `F11` / `Ctrl+]`).
 - Multi-file hypertext authoring: file picker link insertion (`F6` / `Alt+H`), following local links, `#heading` anchors, and footnotes (`F7` / `Alt+O`), navigation history (`F8` / `Alt+-`), and document outline (`F9` / `Alt+T`).
 - Built-in C11 export (`F5` / `Alt+X`) to HTML5, XML, EPUB 2/3, LaTeX, and UNIX `man(7)` pages with recursive linked-file bundling, YAML front-matter editor (`Alt+I`), and standalone `md2epub` CLI.
@@ -87,7 +88,7 @@ sudo make uninstall              # Remove installed files
 
 ```bash
 mde MANUAL.md                    # Open the interactive user manual
-mde notes.md                     # Default hard wrap (68 columns)
+mde notes.md                     # Default soft wrap (non-empty files open in Reading mode; F2 to edit)
 mde -w soft notes.md             # Visual soft wrapping
 mde -w 100 notes.md              # Hard wrap at 100 columns
 mde --wrap=off notes.md          # Disable wrapping
@@ -137,13 +138,14 @@ Run `md2epub --help` or `man md2epub` for the full option list and YAML front-ma
 | `F4` / `Alt+L` | Cycle wrap modes (Hard, Off, Soft) |
 | `F5` / `Alt+X` | Open Export Menu (HTML, XML, EPUB, LaTeX, Man) |
 | `Alt+I` | Edit document & EPUB metadata (YAML front matter) |
-| `Alt+.` | Open Settings & Preferences |
+| `Alt+.` | Open Settings & Preferences (wrap, tab size, theme, hints) |
 | `F6` / `Alt+H` | Insert relative file link `[Label](file.md)` |
 | `F7` / `Alt+O` | Follow link, `#heading` anchor, or footnote |
 | `F8` / `Alt+-` | Navigate back in link/footnote history |
 | `F9` / `Alt+T` | Open Document Outline (H1–H6) |
+| `Alt+V` | Validate local file links & `#heading` anchors |
 | `Alt+D` | Show document and selection statistics |
-| `F10` / `F12` / `Alt+K` | Toggle bottom shortcut hint rows |
+| `F10` / `F12` / `Alt+K` | Cycle bottom shortcut hint rows (Full / Compact / Hidden) |
 | `M-M` / `F11` / `Ctrl+]` | Jump to matching bracket or Markdown delimiter |
 | `Ctrl+W` / `Ctrl+Q` | Search forward / backward (`Alt+C` Case, `Alt+X` Regex) |
 | `Ctrl+\` / `Alt+R` | Search and Replace (Yes / No / All) |
@@ -174,7 +176,7 @@ Native recipes for Debian/Ubuntu, RHEL/Fedora/openSUSE, Arch, Alpine, Void, Gent
 | `make arch` | Arch Linux `.pkg.tar.zst` |
 | `make alpine` | Alpine Linux `.apk` |
 | `make pkg-tarball` | Portable Linux binary tarball with `install.sh` |
-| `make release` | Release archive with checksums and installer |
+| `make release` | Build all available packages/tarballs + docs + `SHA256SUMS` into `mde-<VERSION>/` for GitHub Release upload |
 | `make check-packaging` | Verify packaging manifests, archives, and build profiles |
 
 ---

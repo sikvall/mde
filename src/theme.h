@@ -19,6 +19,19 @@ extern "C" {
 #endif
 
 /**
+ * Built-in color theme identifiers.
+ */
+typedef enum {
+	THEME_DEFAULT = 0,
+	THEME_SOLARIZED_DARK,
+	THEME_SOLARIZED_LIGHT,
+	THEME_NORD,
+	THEME_GRUVBOX,
+	THEME_HIGH_CONTRAST,
+	THEME_COUNT
+} ThemeId;
+
+/**
  * Color pair identifier enumeration.
  */
 enum ColorPairId {
@@ -57,7 +70,12 @@ enum ColorPairId {
 	CP_DIVIDER,
 	CP_HELP_BOX,
 	CP_HELP_KEY,
-	CP_DIALOG_BOX
+	CP_DIALOG_BOX,
+	CP_CODE_KEYWORD,      /**< Fenced code block keyword */
+	CP_CODE_STRING,       /**< Fenced code block string literal */
+	CP_CODE_COMMENT,      /**< Fenced code block comment */
+	CP_CODE_NUMBER,       /**< Fenced code block numeric literal */
+	CP_CODE_TYPE          /**< Fenced code block type / tag / key */
 };
 
 /**
@@ -67,6 +85,32 @@ enum ColorPairId {
  * and sets up appropriate foreground and background pairs.
  */
 void theme_init(void);
+
+/**
+ * @brief Apply a built-in color theme (re-initializes ncurses color pairs if active).
+ * @param id Built-in ThemeId to activate.
+ */
+void theme_apply(ThemeId id);
+
+/**
+ * @brief Return the currently active ThemeId.
+ */
+ThemeId theme_get_current(void);
+
+/**
+ * @brief Return canonical config key name for a theme (e.g., "solarized-dark").
+ */
+const char *theme_name(ThemeId id);
+
+/**
+ * @brief Return human-readable display name for a theme (e.g., "Solarized Dark").
+ */
+const char *theme_display_name(ThemeId id);
+
+/**
+ * @brief Parse a theme name string (case-insensitive) into a ThemeId.
+ */
+bool theme_parse_name(const char *name, ThemeId *out_id);
 
 /**
  * @brief Retrieve ncurses video attribute and color pair for a markdown token.

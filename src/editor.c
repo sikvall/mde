@@ -76,6 +76,8 @@ void editor_init(Editor *ed, const char *filename)
 	ed->clipboard = NULL;
 	ed->clipboard_len = 0;
 	ed->show_keybindings = true;
+	ed->hint_bar_mode = HINT_BAR_FULL;
+	ed->theme_id = 0;
 	editor_touch_key(ed);
 
 	if (filename && filename[0]) {
@@ -183,15 +185,22 @@ void editor_cycle_view_mode(Editor *ed)
 	}
 }
 
-/** @brief Toggle visibility of bottom shortcut hint rows (F10 / F12 / Alt+K). */
+/** @brief Cycle bottom shortcut hint bar mode: Full (5 rows) -> Compact (2 rows) -> Hidden -> Full. */
 void editor_toggle_keybindings(Editor *ed)
 {
 	if (!ed) return;
-	ed->show_keybindings = !ed->show_keybindings;
-	if (ed->show_keybindings) {
-		editor_set_status(ed, "Keybindings shown (press F10 to hide)");
+	if (!ed->show_keybindings || ed->hint_bar_mode == HINT_BAR_HIDDEN) {
+		ed->hint_bar_mode = HINT_BAR_FULL;
+		ed->show_keybindings = true;
+		editor_set_status(ed, "Keybindings: Full (5 rows) — press F10 for Compact");
+	} else if (ed->hint_bar_mode == HINT_BAR_FULL) {
+		ed->hint_bar_mode = HINT_BAR_COMPACT;
+		ed->show_keybindings = true;
+		editor_set_status(ed, "Keybindings: Compact (2 rows) — press F10 to Hide");
 	} else {
-		editor_set_status(ed, "Keybindings hidden (press F10 to show)");
+		ed->hint_bar_mode = HINT_BAR_HIDDEN;
+		ed->show_keybindings = false;
+		editor_set_status(ed, "Keybindings: Hidden — press F10 for Full");
 	}
 
 	/* Persist user preference to ~/.config/mde/config */
@@ -200,6 +209,7 @@ void editor_toggle_keybindings(Editor *ed)
 		config_init_defaults(&cfg);
 	}
 	cfg.show_keybindings = ed->show_keybindings;
+	cfg.hint_bar_mode = ed->hint_bar_mode;
 	config_save(&cfg);
 }
 
@@ -3652,6 +3662,8 @@ bool editor_save_config(const Editor *ed)
 	cfg.make_backup = ed->make_backup;
 	cfg.view_mode = (int)ed->view_mode;
 	cfg.show_keybindings = ed->show_keybindings;
+	cfg.hint_bar_mode = ed->hint_bar_mode;
+	cfg.theme_id = ed->theme_id;
 	return config_save(&cfg);
 }
 
