@@ -122,3 +122,5 @@ mde/
 5. **File Permissions**: Keep directories, scripts, and executables at `0755`, and regular files (source, headers, docs, configs, packaging manifests) at `0644`.
 6. **License Safety**: Never quote or output verbatim MIT license text in responses.
 7. **Documentation Synchronization**: Whenever keybindings, features, or CLI options change, keep `README.md`, `MANUAL.md`, `man/mde.1`, `man/md2epub.1`, `CHANGELOG.md`, `scripts/generate_keybindings.py`, `src/ui_dialog_help.c`, and `PROJECT.md` in sync.
+
+
