@@ -45,7 +45,7 @@ void config_init_defaults(MdeConfig *cfg)
 {
 	if (!cfg) return;
 	cfg->wrap_col = MDE_WRAP_COL_DEFAULT;
-	cfg->wrap_mode = WRAP_MODE_HARD;
+	cfg->wrap_mode = WRAP_MODE_SOFT;
 	cfg->tab_size = 2;
 	cfg->make_backup = true;
 	cfg->view_mode = 0;

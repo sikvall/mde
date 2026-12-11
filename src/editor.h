@@ -56,8 +56,8 @@ typedef enum {
  * @brief Line wrapping operating modes.
  */
 typedef enum {
-	WRAP_MODE_SOFT = 0, /**< Responsive visual soft-wrapping; no physical newlines inserted */
-	WRAP_MODE_HARD = 1, /**< Automatic hard line breaking on typing at wrap_col (default) */
+	WRAP_MODE_SOFT = 0, /**< Responsive visual soft-wrapping; no physical newlines inserted (default) */
+	WRAP_MODE_HARD = 1, /**< Automatic hard line breaking on typing at wrap_col */
 	WRAP_MODE_OFF  = 2  /**< No line wrapping; lines scroll horizontally */
 } WrapMode;
 

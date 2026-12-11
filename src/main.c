@@ -46,7 +46,7 @@ static void print_usage(const char *prog)
 	printf("Options:\n");
 	printf("  -h, --help         Display this help message and exit\n");
 	printf("  -v, --version      Output version and build information and exit\n");
-	printf("  -w, --wrap <spec>  Set line wrap mode ('soft', 'hard', 'off', or 20-255; default hard, 68)\n\n");
+	printf("  -w, --wrap <spec>  Set line wrap mode ('soft', 'hard', 'off', or 20-255; default soft)\n\n");
 	printf("Keybindings (Nano-compatible):\n");
 	printf("  Ctrl+G / F1      Get Help overlay (Cheat Sheet, Markdown Guide & User Guide)\n");
 	printf("  Ctrl+X           Exit editor (prompts if unsaved)\n");
@@ -898,7 +898,7 @@ int main(int argc, char *argv[])
 {
 	const char *file_to_open = NULL;
 	bool has_cli_wrap = false;
-	WrapMode cli_wrap_mode = WRAP_MODE_HARD;
+	WrapMode cli_wrap_mode = WRAP_MODE_SOFT;
 	int cli_wrap_col = MDE_WRAP_COL_DEFAULT;
 
 	for (int i = 1; i < argc; ++i) {
@@ -949,6 +949,8 @@ int main(int argc, char *argv[])
 
 	ui_init();
 	editor_init(&g_editor, file_to_open);
+	bool opened_with_text = (file_to_open && file_to_open[0] &&
+				 g_editor.view_mode == VIEW_PREVIEW);
 	MdeConfig cfg;
 	if (config_load(&cfg)) {
 		if (!has_cli_wrap) {
@@ -958,7 +960,7 @@ int main(int argc, char *argv[])
 				g_editor.wrap_col = cfg.wrap_col;
 			}
 		}
-		if (cfg.view_mode >= 0 && cfg.view_mode <= 2) {
+		if (!opened_with_text && cfg.view_mode >= 0 && cfg.view_mode <= 2) {
 			g_editor.view_mode = (ViewMode)cfg.view_mode;
 		}
 		if (cfg.tab_size >= MDE_TAB_SIZE_MIN && cfg.tab_size <= MDE_TAB_SIZE_MAX) {

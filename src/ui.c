@@ -546,10 +546,8 @@ static void draw_preview_pane(Editor *ed, int start_col, int width, int start_ro
 	size_t total_rendered = ed->rendered_doc.count;
 
 	size_t cur_rend_idx = (size_t)-1;
-	int cur_vcol = -1;
 	if (ed->view_mode == VIEW_SPLIT && total_rendered > 0 && ed->cursor_row < buffer_line_count(&ed->buffer)) {
 		cur_rend_idx = rendered_doc_find_line(&ed->rendered_doc, ed->cursor_row);
-		cur_vcol = renderer_get_cursor_vcol(&ed->buffer, &ed->rendered_doc, ed->cursor_row, ed->cursor_col);
 	}
 
 	for (int y = 0; y < text_height; ++y) {
@@ -558,7 +556,7 @@ static void draw_preview_pane(Editor *ed, int start_col, int width, int start_ro
 		int render_x = start_col;
 		bool is_cursor_line = (rend_idx == cur_rend_idx);
 
-		/* Left margin padding: in VIEW_SPLIT, highlight active cursor line with pointer marker */
+		/* Left margin padding: in VIEW_SPLIT, show subtle line sync pointer (editing stays in source pane) */
 		int pad = width >= 2 ? 2 : width;
 		if (is_cursor_line && pad >= 2) {
 			attron(COLOR_PAIR(CP_GUTTER_MARKER) | A_BOLD);
@@ -588,19 +586,8 @@ static void draw_preview_pane(Editor *ed, int start_col, int width, int start_ro
 															current_rel_col > 0 ? current_rel_col : 0, ed->tab_size);
 
 					if (render_x + ch_w <= start_col + width || (rc->text[byte_pos] == '\t' && render_x < start_col + width)) {
-						bool is_cursor_cell = (is_cursor_line && cur_vcol >= 0 &&
-											   current_rel_col <= cur_vcol &&
-											   current_rel_col + ch_w > cur_vcol);
-						if (is_cursor_cell) {
-							attron(A_REVERSE | A_BOLD);
-							ui_draw_glyph_or_tab(screen_y, render_x, start_col + width,
-												 rc->text + byte_pos, ch_len, ch_w);
-							attroff(A_REVERSE | A_BOLD);
-							ui_apply_attr(rc->attr);
-						} else {
-							ui_draw_glyph_or_tab(screen_y, render_x, start_col + width,
-												 rc->text + byte_pos, ch_len, ch_w);
-						}
+						ui_draw_glyph_or_tab(screen_y, render_x, start_col + width,
+											 rc->text + byte_pos, ch_len, ch_w);
 						int adv = ch_w;
 						if (render_x + adv > start_col + width) adv = (start_col + width) - render_x;
 						render_x += adv;
@@ -611,16 +598,9 @@ static void draw_preview_pane(Editor *ed, int start_col, int width, int start_ro
 			attr_set(A_NORMAL, CP_DEFAULT, NULL);
 		}
 
-		/* Clear rest of line in preview pane; if cursor is at or beyond end of line, show cursor badge */
-		int cur_screen_x = (is_cursor_line && cur_vcol >= 0) ? (start_col + pad + cur_vcol) : -1;
+		/* Clear rest of line in preview pane */
 		while (render_x < start_col + width) {
-			if (render_x == cur_screen_x) {
-				attron(A_REVERSE | A_BOLD | COLOR_PAIR(CP_STATUS_BAR_ACCENT));
-				mvaddch(screen_y, render_x++, ' ');
-				attroff(A_REVERSE | A_BOLD | COLOR_PAIR(CP_STATUS_BAR_ACCENT));
-			} else {
-				mvaddch(screen_y, render_x++, ' ');
-			}
+			mvaddch(screen_y, render_x++, ' ');
 		}
 	}
 }

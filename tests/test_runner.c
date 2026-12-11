@@ -613,24 +613,18 @@ static void test_home_and_end(void)
 	editor_free(&ed);
 }
 
-/** @brief Verify automatic line breaking (default hard 68, configurable 20-255, or off). */
+/** @brief Verify automatic line breaking (default soft wrap; configurable hard 20-255, or off). */
 static void test_auto_line_break(void)
 {
-	printf("--- Testing Automatic Line Break (Default Hard 68, 20-255 or Off) ---\n");
+	printf("--- Testing Automatic Line Break (Default Soft, Hard 20-255, or Off) ---\n");
 	Editor ed;
 	editor_init(&ed, NULL);
 
 	/* Default wrap mode and column */
-	TEST_ASSERT(ed.wrap_mode == WRAP_MODE_HARD, "Default wrap_mode is WRAP_MODE_HARD");
+	TEST_ASSERT(ed.wrap_mode == WRAP_MODE_SOFT, "Default wrap_mode is WRAP_MODE_SOFT");
 	TEST_ASSERT(ed.wrap_col == 68, "Default wrap_col is 68");
 
-	/* Cycling wrap modes: Hard -> Off -> Soft -> Hard */
-	editor_cycle_wrap_mode(&ed);
-	TEST_ASSERT(ed.wrap_mode == WRAP_MODE_OFF, "Cycle -> WRAP_MODE_OFF");
-	editor_cycle_wrap_mode(&ed);
-	TEST_ASSERT(ed.wrap_mode == WRAP_MODE_SOFT, "Cycle -> WRAP_MODE_SOFT");
-
-	/* In soft wrap mode, typing > 68 chars does NOT insert physical newlines into buffer */
+	/* In default soft wrap mode, typing > 68 chars does NOT insert physical newlines into buffer */
 	const char *long_sample = "This is a continuous long sentence that exceeds sixty-eight columns without breaking physically into the buffer";
 	for (size_t i = 0; long_sample[i] != '\0'; ++i) {
 		editor_insert_char(&ed, &long_sample[i], 1);
@@ -638,8 +632,13 @@ static void test_auto_line_break(void)
 	TEST_ASSERT(buffer_line_count(&ed.buffer) == 1, "Soft wrap keeps text on 1 buffer line");
 	TEST_ASSERT(buffer_line_len(&ed.buffer, 0) == strlen(long_sample), "Buffer line length equals input length");
 
+	/* Cycling wrap modes: Soft -> Hard -> Off -> Soft */
 	editor_cycle_wrap_mode(&ed);
 	TEST_ASSERT(ed.wrap_mode == WRAP_MODE_HARD, "Cycle -> WRAP_MODE_HARD");
+	editor_cycle_wrap_mode(&ed);
+	TEST_ASSERT(ed.wrap_mode == WRAP_MODE_OFF, "Cycle -> WRAP_MODE_OFF");
+	editor_cycle_wrap_mode(&ed);
+	TEST_ASSERT(ed.wrap_mode == WRAP_MODE_SOFT, "Cycle -> WRAP_MODE_SOFT");
 
 	/* Parsing validation */
 	int parsed = -1;
@@ -668,9 +667,10 @@ static void test_auto_line_break(void)
 	TEST_ASSERT(!editor_set_wrap_col(&ed, -1), "editor_set_wrap_col rejects -1");
 	TEST_ASSERT(ed.wrap_col == 68, "wrap_col unchanged after invalid sets");
 
-	/* 1. Default Hard 68-column word wrap */
+	/* 1. Hard 68-column word wrap */
 	editor_free(&ed);
 	editor_init(&ed, NULL);
+	editor_set_wrap_mode(&ed, WRAP_MODE_HARD);
 	const char *sample68 = "The quick brown fox jumps over the lazy dog while writing Markdown text today";
 	for (size_t i = 0; sample68[i] != '\0'; ++i) {
 		editor_insert_char(&ed, &sample68[i], 1);
@@ -1696,8 +1696,7 @@ static void test_paragraph_unflow(void)
 	printf("--- Testing Paragraph Unflow in Soft and Off Wrap Modes ---\n");
 	Editor ed;
 	editor_init(&ed, NULL);
-	TEST_ASSERT(ed.wrap_mode == WRAP_MODE_HARD && ed.wrap_col == 68, "Default wrap mode is WRAP_MODE_HARD at 68");
-	editor_set_wrap_mode(&ed, WRAP_MODE_SOFT);
+	TEST_ASSERT(ed.wrap_mode == WRAP_MODE_SOFT && ed.wrap_col == 68, "Default wrap mode is WRAP_MODE_SOFT (wrap_col 68)");
 
 	const char *unflow_sample =
 		"# Heading\n"
@@ -3277,6 +3276,227 @@ static void test_improvements_suite(void)
 	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 2), "2. [Summary](#summary)") == 0,
 		    "H2-only doc numbers second H2 as 2.");
 	editor_free(&ed);
+
+	/* 8. Opening existing file with text starts directly in VIEW_PREVIEW */
+	const char *nonempty_path = "/tmp/mde_test_startup_nonempty.md";
+	const char *empty_path = "/tmp/mde_test_startup_empty.md";
+	const char *ws_path = "/tmp/mde_test_startup_ws.md";
+	const char *missing_path = "/tmp/mde_test_startup_missing.md";
+	remove(nonempty_path);
+	remove(empty_path);
+	remove(ws_path);
+	remove(missing_path);
+
+	write_text_file(nonempty_path, "# Hello\n\nSome text.\n");
+	write_text_file(empty_path, "");
+	write_text_file(ws_path, "   \n\t \n");
+
+	editor_init(&ed, nonempty_path);
+	TEST_ASSERT(ed.view_mode == VIEW_PREVIEW,
+		    "Existing non-empty file opens directly in VIEW_PREVIEW");
+	editor_free(&ed);
+
+	editor_init(&ed, empty_path);
+	TEST_ASSERT(ed.view_mode == VIEW_SPLIT,
+		    "Existing empty file opens in VIEW_SPLIT");
+	editor_free(&ed);
+
+	editor_init(&ed, ws_path);
+	TEST_ASSERT(ed.view_mode == VIEW_SPLIT,
+		    "Existing whitespace-only file opens in VIEW_SPLIT");
+	editor_free(&ed);
+
+	editor_init(&ed, missing_path);
+	TEST_ASSERT(ed.view_mode == VIEW_SPLIT,
+		    "Non-existent (new) file opens in VIEW_SPLIT");
+	editor_free(&ed);
+
+	editor_init(&ed, NULL);
+	TEST_ASSERT(ed.view_mode == VIEW_SPLIT,
+		    "Starting without filename opens in VIEW_SPLIT");
+	editor_free(&ed);
+
+	remove(nonempty_path);
+	remove(empty_path);
+	remove(ws_path);
+}
+
+/** @brief Verify scrolling reaches the very bottom in soft-wrap, preview, and split modes. */
+static void test_scroll_to_bottom_all_modes(void)
+{
+	printf("--- Testing Scroll-to-Bottom in Soft-Wrap, Preview, and Split Modes ---\n");
+
+	/* 1. WRAP_MODE_SOFT with fewer logical lines than view_rows, but more visual rows */
+	{
+		Editor ed;
+		editor_init(&ed, NULL);
+		ed.view_mode = VIEW_INPLACE;
+		editor_set_wrap_mode(&ed, WRAP_MODE_SOFT);
+		ed.editor_width = 40; /* gutter = 7 -> content_w = 33 */
+		int view_rows = 12;   /* > 8 logical lines, but 8 * 4 = 32 visual rows */
+
+		const char *long_line =
+			"This is a long paragraph line that wraps onto four visual rows in a 33-col editor pane easily enough.";
+		size_t llen = strlen(long_line);
+		for (int i = 0; i < 8; ++i) {
+			if (i > 0) buffer_split_line(&ed.buffer, (size_t)(i - 1), llen, 0);
+			buffer_replace_line(&ed.buffer, (size_t)i, long_line, llen, 0);
+		}
+
+		editor_move_doc_end(&ed);
+		editor_update_scroll(&ed, view_rows);
+
+		TEST_ASSERT(ed.scroll_row > 0,
+			"Soft-wrap scrolls past row 0 even when logical line count <= view_rows");
+
+		/* Verify total visual rows from scroll_row through last line fit inside view_rows */
+		int content_w = 40 - 7;
+		int vrows_used = 0;
+		for (size_t r = ed.scroll_row; r < buffer_line_count(&ed.buffer); ++r) {
+			int vw = utf8_visual_width(buffer_line(&ed.buffer, r), buffer_line_len(&ed.buffer, r));
+			vrows_used += (vw <= 0) ? 1 : ((vw + content_w - 1) / content_w);
+		}
+		TEST_ASSERT(vrows_used <= view_rows,
+			"Soft-wrap EOF fits completely inside viewport visual rows");
+
+		editor_free(&ed);
+	}
+
+	/* 2. WRAP_MODE_SOFT with total_lines > view_rows and wrapped lines at the bottom */
+	{
+		Editor ed;
+		editor_init(&ed, NULL);
+		ed.view_mode = VIEW_INPLACE;
+		editor_set_wrap_mode(&ed, WRAP_MODE_SOFT);
+		ed.editor_width = 40; /* content_w = 33 */
+		int view_rows = 10;
+
+		const char *long_line =
+			"Wrapped bottom line with enough characters to span three full visual rows on screen.";
+		size_t llen = strlen(long_line);
+		for (int i = 0; i < 20; ++i) {
+			if (i > 0) {
+				size_t prev_len = buffer_line_len(&ed.buffer, (size_t)(i - 1));
+				buffer_split_line(&ed.buffer, (size_t)(i - 1), prev_len, 0);
+			}
+			if (i < 12) {
+				buffer_replace_line(&ed.buffer, (size_t)i, "Short line", 10, 0);
+			} else {
+				buffer_replace_line(&ed.buffer, (size_t)i, long_line, llen, 0);
+			}
+		}
+
+		editor_move_doc_end(&ed);
+		editor_update_scroll(&ed, view_rows);
+
+		/* Previously clamped to 20 - 10 = 10, which hid lines 15..19 */
+		TEST_ASSERT(ed.scroll_row > 10,
+			"Soft-wrap scrolls past (total_lines - view_rows) when bottom lines wrap");
+
+		int content_w = 40 - 7;
+		int vrows_used = 0;
+		for (size_t r = ed.scroll_row; r < buffer_line_count(&ed.buffer); ++r) {
+			int vw = utf8_visual_width(buffer_line(&ed.buffer, r), buffer_line_len(&ed.buffer, r));
+			vrows_used += (vw <= 0) ? 1 : ((vw + content_w - 1) / content_w);
+		}
+		TEST_ASSERT(vrows_used - ed.scroll_subline <= view_rows,
+			"All lines from scroll_row/scroll_subline to EOF fit within viewport in soft-wrap mode");
+
+		editor_free(&ed);
+	}
+
+	/* 3. VIEW_PREVIEW with a long wrapped final paragraph (both <= view_rows and > view_rows) */
+	{
+		Editor ed;
+		editor_init(&ed, NULL);
+		ed.view_mode = VIEW_PREVIEW;
+		ed.screen_rows = 14;
+		ed.screen_cols = 40;
+		ed.preview_width = 30;
+
+		const char *para =
+			"Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega.";
+		size_t plen = strlen(para);
+		for (int i = 0; i < 5; ++i) {
+			if (i > 0) buffer_split_line(&ed.buffer, (size_t)(i - 1), plen, 0);
+			buffer_replace_line(&ed.buffer, (size_t)i, para, plen, 0);
+		}
+		render_document(&ed.buffer, ed.preview_width, &ed.rendered_doc);
+
+		/* Case 3a: view_rows = 8 (larger than final paragraph's rendered height) */
+		int view_rows = 8;
+		size_t max_p_scroll = ed.rendered_doc.count - (size_t)view_rows;
+		editor_move_doc_end(&ed);
+		editor_update_scroll(&ed, view_rows);
+		TEST_ASSERT(ed.preview_scroll_row == max_p_scroll,
+			"VIEW_PREVIEW shows entire wrapped final paragraph immediately at EOF");
+
+		/* Case 3b: view_rows = 3 (smaller than final paragraph's rendered height) */
+		view_rows = 3;
+		max_p_scroll = ed.rendered_doc.count - (size_t)view_rows;
+		ed.preview_scroll_row = 0;
+		editor_move_doc_end(&ed);
+		editor_update_scroll(&ed, view_rows);
+
+		for (int i = 0; i < 20; ++i) {
+			editor_move_down(&ed);
+			editor_update_scroll(&ed, view_rows);
+		}
+		TEST_ASSERT(ed.preview_scroll_row == max_p_scroll,
+			"VIEW_PREVIEW scrolls down past start of huge final line to very bottom");
+
+		for (int i = 0; i < 30; ++i) {
+			editor_move_up(&ed);
+			editor_update_scroll(&ed, view_rows);
+		}
+		TEST_ASSERT(ed.cursor_row == 0 && ed.preview_scroll_row == 0,
+			"VIEW_PREVIEW scrolls back up to top cleanly");
+
+		/* Page Down in VIEW_PREVIEW also reaches very bottom */
+		editor_move_doc_end(&ed);
+		editor_update_scroll(&ed, view_rows);
+		for (int i = 0; i < 10; ++i) {
+			editor_move_page_down(&ed);
+			editor_update_scroll(&ed, view_rows);
+		}
+		TEST_ASSERT(ed.preview_scroll_row == max_p_scroll,
+			"VIEW_PREVIEW Page Down reaches very bottom of rendered document");
+
+		editor_free(&ed);
+	}
+
+	/* 4. VIEW_SPLIT Page Down respects actual view_rows (smaller than screen_rows - 3 due to hints) */
+	{
+		Editor ed;
+		editor_init(&ed, NULL);
+		ed.view_mode = VIEW_SPLIT;
+		ed.screen_rows = 24;
+		ed.screen_cols = 80;
+		ed.editor_width = 40;
+		ed.preview_width = 25;
+
+		const char *para =
+			"One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty.";
+		size_t plen = strlen(para);
+		for (int i = 0; i < 6; ++i) {
+			if (i > 0) buffer_split_line(&ed.buffer, (size_t)(i - 1), plen, 0);
+			buffer_replace_line(&ed.buffer, (size_t)i, para, plen, 0);
+		}
+		render_document(&ed.buffer, ed.preview_width, &ed.rendered_doc);
+
+		int view_rows = 5; /* much smaller than screen_rows - 3 = 21 */
+		size_t max_p_scroll = ed.rendered_doc.count - (size_t)view_rows;
+		editor_update_scroll(&ed, view_rows);
+
+		for (int i = 0; i < 15; ++i) {
+			editor_move_page_down(&ed);
+			editor_update_scroll(&ed, view_rows);
+		}
+		TEST_ASSERT(ed.preview_scroll_row == max_p_scroll,
+			"VIEW_SPLIT Page Down reaches very bottom using actual view_rows");
+
+		editor_free(&ed);
+	}
 }
 
 /** @brief Verify P0 fixes: backup permissions/symlinks/mtime, undo grouping, config validation. */
@@ -4162,6 +4382,7 @@ int main(void)
 	test_p1_search_and_stats();
 	test_p2_parser_and_renderer();
 	test_p2_editor_structured_ux();
+	test_scroll_to_bottom_all_modes();
 
 	printf("==========================================\n");
 	printf("Test Results: %d / %d tests passed (%.1f%%)\n",

@@ -20,6 +20,24 @@
 #include <limits.h>
 #include <sys/stat.h>
 
+/** @brief Return true if buf contains at least one non-whitespace character. */
+static bool buffer_has_text(const Buffer *buf)
+{
+	if (!buf)
+		return false;
+	size_t n = buffer_line_count(buf);
+	for (size_t r = 0; r < n; ++r) {
+		const char *line = buffer_line(buf, r);
+		if (!line)
+			continue;
+		for (size_t i = 0; line[i] != '\0'; ++i) {
+			if (!isspace((unsigned char)line[i]))
+				return true;
+		}
+	}
+	return false;
+}
+
 /** @brief Initialize editor state, defaults, buffer, and optionally load filename. */
 void editor_init(Editor *ed, const char *filename)
 {
@@ -30,7 +48,7 @@ void editor_init(Editor *ed, const char *filename)
 
 	ed->view_mode = VIEW_SPLIT; /* Default to dual-pane split view */
 	ed->insert_mode = true;     /* Default to Insert mode (steady block cursor), press Ins for Overwrite */
-	ed->wrap_mode = WRAP_MODE_HARD; /* Default to hard line wrap at 68 columns */
+	ed->wrap_mode = WRAP_MODE_SOFT; /* Default to responsive visual soft-wrapping */
 	ed->wrap_col = MDE_WRAP_COL_DEFAULT; /* Default automatic line break at 68 columns */
 	ed->tab_size = MDE_TAB_SIZE_DEFAULT;
 	ed->make_backup = true;
@@ -66,7 +84,14 @@ void editor_init(Editor *ed, const char *filename)
 			ed->buffer.file_path = strdup(filename);
 			editor_set_status(ed, "New file: %s", filename);
 		} else {
-			editor_set_status(ed, "Opened %s (%zu lines)", filename, buffer_line_count(&ed->buffer));
+			if (buffer_has_text(&ed->buffer)) {
+				ed->view_mode = VIEW_PREVIEW;
+				editor_set_status(ed, "Opened %s (%zu lines) - Reading mode (F2/M-P to edit)",
+						  filename, buffer_line_count(&ed->buffer));
+			} else {
+				editor_set_status(ed, "Opened %s (%zu lines)",
+						  filename, buffer_line_count(&ed->buffer));
+			}
 		}
 	} else {
 		editor_set_status(ed, "Welcome to mde - Press ^G for help, F2/M-P to toggle view");
@@ -442,6 +467,40 @@ void editor_sync_target_col(Editor *ed)
 	}
 }
 
+/** @brief Compute the maximum normal scroll_row that keeps the bottom of the buffer in view. */
+static size_t editor_calc_normal_max_scroll(const Editor *ed, int view_rows)
+{
+	if (!ed || view_rows <= 0) return 0;
+	size_t total_lines = buffer_line_count(&ed->buffer);
+	if (total_lines == 0) return 0;
+
+	if (ed->wrap_mode == WRAP_MODE_SOFT && ed->view_mode != VIEW_PREVIEW) {
+		int content_w = editor_get_content_width(ed);
+		int used = 0;
+		size_t r = total_lines;
+		while (r > 0) {
+			int vr = editor_line_visual_rows(ed, r - 1, content_w);
+			if (used + vr > view_rows) break;
+			used += vr;
+			r--;
+		}
+		return (r >= total_lines) ? (total_lines - 1) : r;
+	}
+
+	return total_lines > (size_t)view_rows ? (total_lines - (size_t)view_rows) : 0;
+}
+
+/** @brief Find the last RenderedDoc line index corresponding to buffer_row. */
+static size_t rendered_doc_find_line_end(const RenderedDoc *doc, size_t buffer_row)
+{
+	if (!doc || doc->count == 0) return 0;
+	size_t idx = rendered_doc_find_line(doc, buffer_row);
+	while (idx + 1 < doc->count && doc->lines[idx + 1].source_row == buffer_row) {
+		idx++;
+	}
+	return idx;
+}
+
 /** @brief Move cursor up one row while preserving preferred visual column. */
 void editor_move_up(Editor *ed)
 {
@@ -450,7 +509,16 @@ void editor_move_up(Editor *ed)
 	editor_break_undo_group(ed);
 	size_t total = buffer_line_count(&ed->buffer);
 	int vrows = ed->view_rows > 0 ? ed->view_rows : (ed->screen_rows > 3 ? (ed->screen_rows - 3) : 20);
-	size_t normal_max = total > (size_t)vrows ? (total - (size_t)vrows) : 0;
+	size_t normal_max = editor_calc_normal_max_scroll(ed, vrows);
+
+	if (ed->view_mode == VIEW_PREVIEW && ed->rendered_doc.count > (size_t)vrows &&
+		ed->cursor_row + 1 >= total) {
+		size_t rend_idx = rendered_doc_find_line(&ed->rendered_doc, ed->cursor_row);
+		if (ed->preview_scroll_row > rend_idx) {
+			ed->preview_scroll_row--;
+			return;
+		}
+	}
 
 	if (ed->wrap_mode == WRAP_MODE_SOFT && ed->view_mode != VIEW_PREVIEW) {
 		int content_w = editor_get_content_width(ed);
@@ -520,6 +588,12 @@ void editor_move_down(Editor *ed)
 			ed->preview_scroll_row + (size_t)vrows < ed->rendered_doc.count) {
 			ed->scroll_row++;
 		}
+	} else if (ed->view_mode == VIEW_PREVIEW && ed->rendered_doc.count > 0) {
+		int vrows = ed->view_rows > 0 ? ed->view_rows : (ed->screen_rows > 3 ? (ed->screen_rows - 3) : 20);
+		if (ed->rendered_doc.count > (size_t)vrows &&
+			ed->preview_scroll_row + (size_t)vrows < ed->rendered_doc.count) {
+			ed->preview_scroll_row++;
+		}
 	}
 }
 
@@ -550,10 +624,23 @@ void editor_move_page_up(Editor *ed)
 	if (!ed) return;
 	editor_touch_key(ed);
 	editor_break_undo_group(ed);
-	size_t step = ed->screen_rows > 3 ? (size_t)(ed->screen_rows - 3) : 10;
+	int view_rows = ed->view_rows > 0 ? ed->view_rows : (ed->screen_rows > 3 ? (ed->screen_rows - 3) : 20);
+	size_t step = view_rows > 1 ? (size_t)view_rows : 1;
 	size_t total = buffer_line_count(&ed->buffer);
-	int view_rows = ed->screen_rows > 3 ? (ed->screen_rows - 3) : 20;
-	size_t normal_max = total > (size_t)view_rows ? (total - (size_t)view_rows) : 0;
+	size_t normal_max = editor_calc_normal_max_scroll(ed, view_rows);
+
+	if (ed->view_mode == VIEW_PREVIEW && ed->rendered_doc.count > (size_t)view_rows &&
+		ed->cursor_row + 1 >= total) {
+		size_t rend_idx = rendered_doc_find_line(&ed->rendered_doc, ed->cursor_row);
+		if (ed->preview_scroll_row > rend_idx) {
+			if (ed->preview_scroll_row > rend_idx + step) {
+				ed->preview_scroll_row -= step;
+			} else {
+				ed->preview_scroll_row = rend_idx;
+			}
+			return;
+		}
+	}
 
 	if (ed->view_mode == VIEW_SPLIT && ed->scroll_row > normal_max) {
 		if (ed->scroll_row > normal_max + step) {
@@ -575,7 +662,8 @@ void editor_move_page_down(Editor *ed)
 	if (!ed) return;
 	editor_touch_key(ed);
 	editor_break_undo_group(ed);
-	size_t step = ed->screen_rows > 3 ? (size_t)(ed->screen_rows - 3) : 10;
+	int view_rows = ed->view_rows > 0 ? ed->view_rows : (ed->screen_rows > 3 ? (ed->screen_rows - 3) : 20);
+	size_t step = view_rows > 1 ? (size_t)view_rows : 1;
 	size_t total = buffer_line_count(&ed->buffer);
 	size_t max_row = total > 0 ? total - 1 : 0;
 	if (ed->cursor_row + step <= max_row) {
@@ -583,11 +671,18 @@ void editor_move_page_down(Editor *ed)
 	} else if (ed->cursor_row < max_row) {
 		ed->cursor_row = max_row;
 	} else if (ed->view_mode == VIEW_SPLIT && ed->rendered_doc.count > 0) {
-		int view_rows = ed->screen_rows > 3 ? (ed->screen_rows - 3) : 20;
 		if (ed->rendered_doc.count > (size_t)view_rows) {
 			size_t max_p_scroll = ed->rendered_doc.count - (size_t)view_rows;
 			if (ed->preview_scroll_row < max_p_scroll) {
 				ed->scroll_row += step;
+			}
+		}
+	} else if (ed->view_mode == VIEW_PREVIEW && ed->rendered_doc.count > 0) {
+		if (ed->rendered_doc.count > (size_t)view_rows) {
+			size_t max_p_scroll = ed->rendered_doc.count - (size_t)view_rows;
+			if (ed->preview_scroll_row < max_p_scroll) {
+				ed->preview_scroll_row = (ed->preview_scroll_row + step < max_p_scroll)
+					? (ed->preview_scroll_row + step) : max_p_scroll;
 			}
 		}
 	}
@@ -1624,6 +1719,7 @@ void editor_insert_char(Editor *ed, const char *utf8_seq, size_t len)
 {
 	if (!ed || !utf8_seq || len == 0) return;
 	editor_touch_key(ed);
+	if (ed->scroll_row > ed->cursor_row) ed->scroll_row = ed->cursor_row;
 
 	if (editor_get_selection(ed, NULL, NULL, NULL, NULL)) {
 		uint64_t group = editor_begin_undo_group(ed);
@@ -1670,6 +1766,7 @@ void editor_backspace(Editor *ed)
 {
 	if (!ed) return;
 	editor_touch_key(ed);
+	if (ed->scroll_row > ed->cursor_row) ed->scroll_row = ed->cursor_row;
 	if (editor_get_selection(ed, NULL, NULL, NULL, NULL)) {
 		uint64_t group = editor_begin_undo_group(ed);
 		editor_delete_selection(ed, group);
@@ -1689,6 +1786,7 @@ void editor_delete(Editor *ed)
 {
 	if (!ed) return;
 	editor_touch_key(ed);
+	if (ed->scroll_row > ed->cursor_row) ed->scroll_row = ed->cursor_row;
 	if (editor_get_selection(ed, NULL, NULL, NULL, NULL)) {
 		uint64_t group = editor_begin_undo_group(ed);
 		editor_delete_selection(ed, group);
@@ -1708,6 +1806,7 @@ void editor_smart_enter(Editor *ed)
 {
 	if (!ed) return;
 	editor_touch_key(ed);
+	if (ed->scroll_row > ed->cursor_row) ed->scroll_row = ed->cursor_row;
 	uint64_t group = editor_begin_undo_group(ed);
 
 	if (editor_get_selection(ed, NULL, NULL, NULL, NULL)) {
@@ -3618,7 +3717,7 @@ void editor_update_scroll(Editor *ed, int view_rows)
 	ed->view_rows = view_rows;
 
 	size_t total_lines = buffer_line_count(&ed->buffer);
-	size_t normal_max = total_lines > (size_t)view_rows ? (total_lines - (size_t)view_rows) : 0;
+	size_t normal_max = editor_calc_normal_max_scroll(ed, view_rows);
 	size_t max_scroll = normal_max;
 
 	if (ed->view_mode == VIEW_SPLIT && ed->rendered_doc.count > (size_t)view_rows) {
@@ -3633,10 +3732,16 @@ void editor_update_scroll(Editor *ed, int view_rows)
 	const char *line = buffer_line(&ed->buffer, ed->cursor_row);
 	int cursor_vcol = utf8_byte_to_col_tabs(line, ed->cursor_col, ed->tab_size);
 
-	if (ed->wrap_mode == WRAP_MODE_SOFT) {
+	if (ed->wrap_mode == WRAP_MODE_SOFT && ed->view_mode != VIEW_PREVIEW) {
 		ed->scroll_col = 0;
 		if (total_lines == 0) {
 			ed->scroll_row = 0;
+			ed->scroll_subline = 0;
+		} else if (ed->view_mode == VIEW_SPLIT && ed->cursor_row + 1 >= total_lines &&
+			   ed->scroll_row > normal_max) {
+			if (ed->scroll_row > max_scroll) {
+				ed->scroll_row = max_scroll;
+			}
 			ed->scroll_subline = 0;
 		} else {
 			if (ed->scroll_row >= total_lines) {
@@ -3724,15 +3829,19 @@ void editor_update_scroll(Editor *ed, int view_rows)
 			ed->scroll_row = ed->cursor_row - (size_t)view_rows + 1;
 		}
 
-		/* If terminal widened enough for cursor to fit without horizontal scroll, reset scroll_col */
-		if (cursor_vcol < editor_w && ed->scroll_col > 0) {
+		if (ed->wrap_mode == WRAP_MODE_SOFT) {
 			ed->scroll_col = 0;
-		}
-		if (cursor_vcol < (int)ed->scroll_col) {
-			ed->scroll_col = cursor_vcol > 0 ? (size_t)cursor_vcol : 0;
-		}
-		if (cursor_vcol >= (int)ed->scroll_col + editor_w) {
-			ed->scroll_col = (size_t)(cursor_vcol - editor_w + 1);
+		} else {
+			/* If terminal widened enough for cursor to fit without horizontal scroll, reset scroll_col */
+			if (cursor_vcol < editor_w && ed->scroll_col > 0) {
+				ed->scroll_col = 0;
+			}
+			if (cursor_vcol < (int)ed->scroll_col) {
+				ed->scroll_col = cursor_vcol > 0 ? (size_t)cursor_vcol : 0;
+			}
+			if (cursor_vcol >= (int)ed->scroll_col + editor_w) {
+				ed->scroll_col = (size_t)(cursor_vcol - editor_w + 1);
+			}
 		}
 	}
 
@@ -3740,22 +3849,39 @@ void editor_update_scroll(Editor *ed, int view_rows)
 	if (ed->view_mode == VIEW_PREVIEW && ed->rendered_doc.count > 0) {
 		if (ed->rendered_doc.count <= (size_t)view_rows) {
 			ed->preview_scroll_row = 0;
-		} else if (ed->preview_scroll_row + (size_t)view_rows > ed->rendered_doc.count) {
-			ed->preview_scroll_row = ed->rendered_doc.count - (size_t)view_rows;
-		}
-		size_t rend_idx = rendered_doc_find_line(&ed->rendered_doc, ed->cursor_row);
-		if (rend_idx < ed->preview_scroll_row) {
-			ed->preview_scroll_row = rend_idx;
-		}
-		if (rend_idx >= ed->preview_scroll_row + (size_t)view_rows) {
-			ed->preview_scroll_row = rend_idx - (size_t)view_rows + 1;
+		} else {
+			size_t max_p_scroll = ed->rendered_doc.count - (size_t)view_rows;
+			if (ed->preview_scroll_row > max_p_scroll) {
+				ed->preview_scroll_row = max_p_scroll;
+			}
+			size_t rend_idx = rendered_doc_find_line(&ed->rendered_doc, ed->cursor_row);
+			size_t rend_end = (ed->cursor_row + 1 >= total_lines)
+							  ? (ed->rendered_doc.count - 1)
+							  : rendered_doc_find_line_end(&ed->rendered_doc, ed->cursor_row);
+			bool at_eof_overscroll = (ed->cursor_row + 1 >= total_lines &&
+									  ed->preview_scroll_row > rend_idx);
+
+			if (!at_eof_overscroll && rend_idx < ed->preview_scroll_row) {
+				ed->preview_scroll_row = rend_idx;
+			}
+			if (rend_end >= ed->preview_scroll_row + (size_t)view_rows) {
+				size_t target = rend_end - (size_t)view_rows + 1;
+				if (target > rend_idx) target = rend_idx;
+				if (target > ed->preview_scroll_row) {
+					ed->preview_scroll_row = target;
+				}
+			}
+			if (ed->preview_scroll_row > max_p_scroll) {
+				ed->preview_scroll_row = max_p_scroll;
+			}
 		}
 	} else if (ed->view_mode == VIEW_SPLIT && ed->rendered_doc.count > 0) {
 		if (ed->rendered_doc.count <= (size_t)view_rows) {
 			ed->preview_scroll_row = 0;
 		} else {
 			size_t max_p_scroll = ed->rendered_doc.count - (size_t)view_rows;
-			size_t rend_idx = rendered_doc_find_line(&ed->rendered_doc, ed->scroll_row);
+			size_t base_row = ed->scroll_row > normal_max ? normal_max : ed->scroll_row;
+			size_t rend_idx = rendered_doc_find_line(&ed->rendered_doc, base_row);
 
 			if (ed->scroll_row > normal_max) {
 				size_t overscroll = ed->scroll_row - normal_max;
@@ -3768,11 +3894,21 @@ void editor_update_scroll(Editor *ed, int view_rows)
 			ed->preview_scroll_row = rend_idx;
 
 			size_t cur_rend = rendered_doc_find_line(&ed->rendered_doc, ed->cursor_row);
-			if (cur_rend < ed->preview_scroll_row) {
+			size_t cur_rend_end = (ed->cursor_row + 1 >= total_lines)
+								  ? (ed->rendered_doc.count - 1)
+								  : rendered_doc_find_line_end(&ed->rendered_doc, ed->cursor_row);
+			bool at_eof_overscroll = (ed->cursor_row + 1 >= total_lines &&
+									  ed->scroll_row > normal_max);
+
+			if (!at_eof_overscroll && cur_rend < ed->preview_scroll_row) {
 				ed->preview_scroll_row = cur_rend;
 			}
-			if (cur_rend >= ed->preview_scroll_row + (size_t)view_rows) {
-				ed->preview_scroll_row = cur_rend - (size_t)view_rows + 1;
+			if (cur_rend_end >= ed->preview_scroll_row + (size_t)view_rows) {
+				size_t target = cur_rend_end - (size_t)view_rows + 1;
+				if (target > cur_rend && !at_eof_overscroll) target = cur_rend;
+				if (target > ed->preview_scroll_row) {
+					ed->preview_scroll_row = target;
+				}
 			}
 			if (ed->preview_scroll_row > max_p_scroll) {
 				ed->preview_scroll_row = max_p_scroll;

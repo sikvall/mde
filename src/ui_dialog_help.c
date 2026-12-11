@@ -134,7 +134,7 @@ static const HelpEntry s_markdown_help[] = {
 
 static const HelpEntry s_user_guide[] = {
 	{ HELP_LINE_SECTION, "1. GETTING STARTED & WORKSPACE", NULL },
-	{ HELP_LINE_TEXT, "Start mde with 'mde [file.md]' (default hard wrap at 68 cols; use '-w soft' for soft wrap).", NULL },
+	{ HELP_LINE_TEXT, "Start mde with 'mde [file.md]' (default soft wrap; use '-w hard' or '-w 68' for hard wrap).", NULL },
 	{ HELP_LINE_TEXT, "Press F2 (Alt+P) to cycle Split, In-Place, and Fullscreen Preview views.", NULL },
 	{ HELP_LINE_TEXT, "The status bar shows file name, [*] dirty flag, line/col, and wrap mode.", NULL },
 	{ HELP_LINE_TEXT, "Press F10 (F12 / Alt+K) to hide or show the bottom shortcut hint rows.", NULL },
