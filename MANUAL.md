@@ -2,7 +2,7 @@
 title: "mde User Manual & Interactive Guide"
 author: "Täpp Anders Sikvall"
 language: en
-date: 2026-12-06
+date: 2026-12-13
 publisher: "mde Project"
 rights: "MIT License"
 description: "A hands-on, pedagogic manual for mde — the full-screen C11 Markdown editor. Open this file inside mde to try every feature live."
@@ -10,7 +10,7 @@ description: "A hands-on, pedagogic manual for mde — the full-screen C11 Markd
 
 # mde User Manual & Interactive Guide
 
-Welcome to **mde** (`v0.3.0`) — a fast, full-screen terminal Markdown
+Welcome to **mde** (`v0.3.1`) — a fast, full-screen terminal Markdown
 editor written in pure C11 and `ncursesw`.
 
 > **Tip: Open this manual inside `mde`!**
@@ -205,16 +205,17 @@ int main(void)
 
 ## 5. Line Wrapping & Smart Reflow (`M-q`)
 
-`mde` starts in **Hard wrap mode at 68 columns** by default (unless
+`mde` starts in **Soft wrap mode** by default (unless
 customized in `~/.config/mde/config` or via `-w`). Press **`F4`** or
 **`Alt+L`** at any time to cycle wrap modes:
 
-1. **Hard (`W:68`)**: Automatically breaks lines at word boundaries as
-   you type past `wrap_col`, preserving indentation and `> ` prefixes.
-2. **Off (`W:OFF`)**: Disables wrapping; long lines scroll
-   horizontally.
-3. **Soft (`W:SOFT`)**: Wraps long lines visually inside the viewport
+1. **Soft (`W:SOFT`)**: Wraps long lines visually inside the viewport
    with subtle gutter dots (`·`) without inserting physical newlines.
+2. **Hard (`W:68`)**: Automatically breaks lines at word boundaries as
+   you type past `wrap_col` (default 68 columns), preserving indentation
+   and `> ` prefixes.
+3. **Off (`W:OFF`)**: Disables wrapping; long lines scroll
+   horizontally.
 
 ### Smart Markdown Reflow (`M-q` / `Alt+Q` / `Alt+J`)
 

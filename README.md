@@ -32,7 +32,7 @@ For a complete interactive walkthrough, open [MANUAL.md](MANUAL.md) inside `mde`
 - Three view modes (`F2` / `Alt+P`): Dual-Pane Split, In-Place Rich, and Fullscreen Rendered Preview.
 - Nano-compatible keybindings with context-aware, clickable grouped bottom shortcut rows (`F10` cycles Full / Compact / Hidden) and a 3-tab interactive help overlay (`F1` / `Ctrl+G`).
 - Three line-wrap modes (`F4` / `Alt+L`): Soft wrap (default), Hard wrap (68 columns), and Off (horizontal scroll), plus Markdown-aware reflow/unflow (`M-q` / `Alt+J`).
-- Fenced code block syntax highlighting (`c`, `sh`/`bash`, `python`, `json`, `html`/`xml`), dead-link & `#anchor` validator (`Alt+V`), and 6 built-in color themes selectable in Settings (`Alt+.`).
+- Fenced code block syntax highlighting (`c`/`cpp`, `sh`/`bash`, `python`, `json`, `markdown`/`md`, `html`/`xml`), dead-link & `#anchor` validator (`Alt+V`), and 7 built-in color themes (plus custom themes under `~/.config/mde/themes/`) selectable in Settings (`Alt+.`).
 - Markdown authoring helpers: smart list continuation, task checkboxes (`Ctrl+T`), inline formatting (`Alt+B`, `Alt+*`, `Alt+C`, `Alt+S`), ATX heading cycling (`Alt+#`, `Alt+1`–`5`), Table of Contents generation (`Alt+N`), pipe table cell navigation (`Tab`/`Shift+Tab`), and bracket/delimiter jumping (`M-M` / `F11` / `Ctrl+]`).
 - Multi-file hypertext authoring: file picker link insertion (`F6` / `Alt+H`), following local links, `#heading` anchors, and footnotes (`F7` / `Alt+O`), navigation history (`F8` / `Alt+-`), and document outline (`F9` / `Alt+T`).
 - Built-in C11 export (`F5` / `Alt+X`) to HTML5 (with custom `--css` / `export_css` support), XML, EPUB 2/3 (with EPUB 3 `landmarks` nav), LaTeX, and UNIX `man(7)` pages — plus direct PDF export via optional `pandoc` (`xelatex`/`pdflatex`/`weasyprint`) — with recursive linked-file bundling, YAML front-matter editor (`Alt+I`), smart typographical punctuation, UTF-8 BOM ingestion, and standalone `md2epub` CLI.
@@ -189,4 +189,4 @@ Native recipes for Debian/Ubuntu, RHEL/Fedora/openSUSE, Arch, Alpine, Void, Gent
 - [PROJECT.md](PROJECT.md) — architecture and developer guide
 - [man/mde.1](man/mde.1) and [man/md2epub.1](man/md2epub.1) — manual pages
 
-Released under the MIT License ([LICENSE.md](LICENSE.md)).
+Released under the MIT License ([LICENSE](LICENSE)).

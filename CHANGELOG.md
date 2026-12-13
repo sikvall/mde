@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1 - 2026-12-13
+- Added UTF-8 BOM detection and stripping on load in `buffer_load()` and `epub_parse_front_matter()`.
+- Added EPUB 3 landmark navigation (`<nav epub:type="landmarks">`) in `EPUB/nav.xhtml`.
+- Extended `Alt+N` Table of Contents generation to replace `[TOC]` placeholders and refresh `<!-- toc -->...<!-- /toc -->` blocks in-place.
+- Added the Dracula built-in theme and custom user theme persistence under `~/.config/mde/themes/<name>.conf`.
+- Added Markdown (`md`/`markdown`) fenced code block syntax highlighting, smart typographical punctuation rendering in preview/HTML/EPUB, and optional ASCII transliteration for heading slugs.
+- Added custom CSS support for HTML5 export (`--css <file>` / `export_css`) and direct PDF export via optional Pandoc.
+- Added an automated fuzz testing harness (`make fuzz`, `tests/fuzz_runner.c`), expanded unit tests, and fixed assorted bugs across docs and dialogs.
+
 ## 0.3.0 - 2026-12-11
 - Reorganized the 5-row bottom shortcut hint bar into context-aware, clickable grouped categories (`FILE`, `EDIT`, `NAV`, `MD`, `MISC`, switching automatically to `READ`/`FIND` in Preview mode and `SEL`/`FMT` when text is selected) with aligned fixed-width key badges.
 - Upgraded `F10` / `F12` / `Alt+K` to a 3-state hint bar cycle (`Full` 5 rows → `Compact` 2 rows → `Hidden`), persisted via `hint_bar_mode` in `~/.config/mde/config`.

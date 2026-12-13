@@ -1,6 +1,6 @@
 # mde — Project Overview & Developer Guide
 
-> Current release: **v0.3.0** (2026-12-11) — pure C11 codebase compiling warning-free with `gcc`, `ncursesw`, and `libzip`.
+> Current release: **v0.3.1** (2026-12-13) — pure C11 codebase compiling warning-free with `gcc`, `ncursesw`, and `libzip`.
 > See [`CHANGELOG.md`](CHANGELOG.md) for release history and [`PLAN.md`](PLAN.md) for prioritized upcoming work.
 
 ---
@@ -12,7 +12,7 @@
 - **Author / owner:** Täpp Anders Sikvall
 - **Repository:** `git@github.com:sikvall/mde.git` (branch `main`)
 - **License:** MIT
-- **Version:** `0.3.0` (single source of truth: `src/version.h`)
+- **Version:** `0.3.1` (single source of truth: `src/version.h`)
 - **Platform:** Linux/Unix terminals (including WSL)
 
 ### Core Product Tenets
@@ -41,7 +41,7 @@ sudo make install    # Install binaries, man pages, and docs to $(prefix) (/usr/
 make dist            # Create distributable source tarball -> mde-<version>.tar.gz
 
 # Running mde
-./bin/mde examples/demo.md    # Default hard line wrap (68 columns)
+./bin/mde examples/demo.md    # Default responsive visual soft wrap
 ./bin/mde -w soft notes.md    # Responsive visual soft wrapping
 ./bin/mde -w 100 notes.md     # Custom 100-column hard line wrap
 ./bin/mde --wrap=off notes.md # Disable line wrapping (horizontal scrolling)
@@ -63,10 +63,10 @@ mde/
 ├── Makefile.in               # Build, check, install, dist, and packaging template
 ├── README.md                 # User documentation and keybindings guide
 ├── MANUAL.md                 # Interactive user manual (installed to $(docdir))
-├── CHANGELOG.md              # Release history (0.1.0 to 0.3.0)
+├── CHANGELOG.md              # Release history (0.1.0 to 0.3.1)
 ├── PLAN.md                   # Prioritized future roadmap and open tasks
 ├── PROJECT.md                # Architecture overview and developer guide
-├── LICENSE.md                # Software license
+├── LICENSE                   # Software license
 ├── packaging/                # Linux packaging (debian, rpm, arch, alpine, void, gentoo, nix, snap)
 ├── examples/                 # Interactive sample documents (demo.md, advanced.md, book/)
 ├── man/                      # UNIX manual pages (mde.1, md2epub.1)

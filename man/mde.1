@@ -1,4 +1,4 @@
-.TH MDE 1 "December 2026" "mde 0.3.0" "User Commands"
+.TH MDE 1 "December 2026" "mde 0.3.1" "User Commands"
 .SH NAME
 mde \- full-screen text-mode Markdown editor
 .SH SYNOPSIS
@@ -10,7 +10,7 @@ is a specialized terminal text editor written in C11 and ncursesw, designed for
 editing and reading Markdown (\fI.md\fR) documents.
 It supports real-time dual-pane split preview, in-place rich syntax styling,
 fullscreen rendered editing, an active line column ruler with dynamic wrap guide,
-automatic line breaking (default 68 columns, configurable 20\-255 or off),
+visual soft wrapping (default) or automatic hard line breaking (68 columns, configurable 20\-255 or off),
 persistent bottom shortcut key hint rows, an interactive directory and file
 dialogue, selection and OSC 52 clipboard integration, task checkboxes, smart
 list continuation, and multi-level undo/redo.
@@ -54,19 +54,19 @@ and interactive editing.
 .SH LINE WRAPPING & SMART REFLOW
 \fBmde\fR supports three line wrap modes:
 .TP
-.B Hard Line Wraps (default, 68 columns)
-Lines are automatically broken at word boundaries by inserting a physical newline
-character when typing past the configured column limit (default \fB68\fR).
-Leading indentation and Markdown blockquote (\fB> \fR) prefixes are preserved on
-continuation lines, and unbroken tokens longer than the limit are broken on a
-valid UTF-8 character boundary.
-.TP
-.B Soft Line Wraps
+.B Soft Line Wraps (default)
 Long lines wrap visually at word boundaries (or UTF-8 character boundaries) in
 the editor pane without inserting physical newline characters into the buffer.
 Continuation lines display a subtle gutter dot (\fB·\fR), and cursor navigation
 fluidly navigates visual sublines with the Up and Down arrow keys and mouse
 clicks. Horizontal scrolling is disabled so all text is immediately visible.
+.TP
+.B Hard Line Wraps (68 columns)
+Lines are automatically broken at word boundaries by inserting a physical newline
+character when typing past the configured column limit (default \fB68\fR).
+Leading indentation and Markdown blockquote (\fB> \fR) prefixes are preserved on
+continuation lines, and unbroken tokens longer than the limit are broken on a
+valid UTF-8 character boundary.
 .TP
 .B No Line Wraps (Off)
 Disables line wrapping completely. Long lines extend horizontally across the buffer
@@ -75,7 +75,7 @@ with horizontal viewport scrolling.
 The active wrap mode is indicated on the status bar (\fBW:SOFT\fR, \fBW:68\fR,
 or \fBW:OFF\fR). In Hard wrap mode, a vertical guide (\fB┆\fR) is rendered on
 the column ruler. Press \fBF4\fR or \fBAlt+L\fR at any time to cycle between
-\fBHard\fR (68 columns, default), \fBOff\fR, and \fBSoft\fR.
+\fBSoft\fR (default), \fBHard\fR (68 columns), and \fBOff\fR.
 .PP
 Press \fBM-q\fR (\fBAlt+Q\fR) or \fBAlt+J\fR to reflow the current paragraph, list
 item, blockquote, footnote definition, Markdown table, or active selection: when

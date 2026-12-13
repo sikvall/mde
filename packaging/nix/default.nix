@@ -7,7 +7,7 @@
 
 stdenv.mkDerivation rec {
   pname = "mde";
-  version = "0.3.0";
+  version = "0.3.1";
 
   src = ../..;
 
