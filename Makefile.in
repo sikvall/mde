@@ -63,6 +63,7 @@ OBJS            := $(patsubst $(SRC_DIR)/%.c,$(OBJ_DIR)/%.o,$(SRCS))
 TARGET          := $(BIN_DIR)/mde
 MD2EPUB_TARGET  := $(BIN_DIR)/md2epub
 TEST_TARGET     := $(BIN_DIR)/test_runner
+FUZZ_TARGET     := $(BIN_DIR)/fuzz_runner
 
 MDE_OBJS        := $(filter-out $(OBJ_DIR)/md2epub_main.o,$(OBJS))
 MD2EPUB_MODULES := md2epub_main export_epub export export_html export_xml \
@@ -72,7 +73,7 @@ LIB_OBJS        := $(filter-out $(OBJ_DIR)/main.o $(OBJ_DIR)/md2epub_main.o,$(OB
 
 DEPS            := $(OBJS:.o=.d) $(TEST_TARGET).d
 
-.PHONY: all check test sanitize install install-strip uninstall \
+.PHONY: all check fuzz test sanitize install install-strip uninstall \
         mostlyclean clean distclean maintainer-clean deb deb-src rpm arch \
         alpine pkg-tarball release packages check-packaging dist reconfigure
 
@@ -93,8 +94,14 @@ $(BIN_DIR) $(OBJ_DIR):
 $(TEST_TARGET): $(LIB_OBJS) $(TEST_DIR)/test_runner.c | $(BIN_DIR)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(SRC_DIR) -DMDE_SRCDIR=\"$(srcdir)\" $(TEST_DIR)/test_runner.c $(LIB_OBJS) $(LDFLAGS) $(LIBS) -o $@
 
+$(FUZZ_TARGET): $(OBJ_DIR)/markdown.o $(OBJ_DIR)/utf8.o $(TEST_DIR)/fuzz_runner.c | $(BIN_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(SRC_DIR) $(TEST_DIR)/fuzz_runner.c $(OBJ_DIR)/markdown.o $(OBJ_DIR)/utf8.o $(LDFLAGS) -o $@
+
 check: $(MD2EPUB_TARGET) $(TEST_TARGET)
 	./$(TEST_TARGET)
+
+fuzz: $(FUZZ_TARGET)
+	./$(FUZZ_TARGET)
 
 test: check
 
@@ -128,7 +135,7 @@ mostlyclean:
 	rm -rf $(OBJ_DIR)
 
 clean:
-	rm -rf $(OBJ_DIR) $(TARGET) $(MD2EPUB_TARGET) $(TEST_TARGET) $(TEST_TARGET).d
+	rm -rf $(OBJ_DIR) $(TARGET) $(MD2EPUB_TARGET) $(TEST_TARGET) $(TEST_TARGET).d $(FUZZ_TARGET) $(FUZZ_TARGET).d
 
 distclean: clean
 	rm -f Makefile config.log config.status

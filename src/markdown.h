@@ -204,6 +204,24 @@ void md_promote_table_header(MdParsedLine *pl);
 void md_slugify_heading(const char *text, size_t len, char *out_slug, size_t cap);
 
 /**
+ * @brief Enable or disable optional ASCII transliteration of Latin diacritics in heading slugs.
+ */
+void md_slug_set_ascii_translit(bool enable);
+
+/**
+ * @brief Return whether optional ASCII transliteration for heading slugs is enabled.
+ */
+bool md_slug_get_ascii_translit(void);
+
+/**
+ * @brief Transform straight quotes, dashes (-- / ---), and ellipsis (...) into smart UTF-8 typography.
+ *
+ * Writes NUL-terminated output to out (up to out_cap bytes) without modifying src.
+ * @return Byte length written to out (excluding NUL terminator).
+ */
+size_t md_smart_typography(const char *src, size_t len, char *out, size_t out_cap);
+
+/**
  * @brief Test whether a line matches a Markdown horizontal rule (---, ***, ___).
  * @param line Line string.
  * @param len Length in bytes.

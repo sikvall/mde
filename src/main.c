@@ -9,6 +9,7 @@
 #define _XOPEN_SOURCE_EXTENDED 1
 #include "editor.h"
 #include "backup.h"
+#include "export.h"
 #include "ui.h"
 #include "theme.h"
 #include "utf8.h"
@@ -47,7 +48,8 @@ static void print_usage(const char *prog)
 	printf("Options:\n");
 	printf("  -h, --help         Display this help message and exit\n");
 	printf("  -v, --version      Output version and build information and exit\n");
-	printf("  -w, --wrap <spec>  Set line wrap mode ('soft', 'hard', 'off', or 20-255; default soft)\n\n");
+	printf("  -w, --wrap <spec>  Set line wrap mode ('soft', 'hard', 'off', or 20-255; default soft)\n");
+	printf("      --css <file>   Custom CSS stylesheet file or URL for HTML export\n\n");
 	printf("Keybindings (Nano-compatible):\n");
 	printf("  Ctrl+G / F1      Get Help overlay (Cheat Sheet, Markdown Guide & User Guide)\n");
 	printf("  Ctrl+X           Exit editor (prompts if unsaved)\n");
@@ -1027,6 +1029,14 @@ int main(int argc, char *argv[])
 				return 1;
 			}
 			has_cli_wrap = true;
+		} else if (strcmp(argv[i], "--css") == 0) {
+			if (i + 1 >= argc) {
+				fprintf(stderr, "Error: --css requires a file path or URL\n");
+				return 1;
+			}
+			export_set_html_css(argv[++i]);
+		} else if (strncmp(argv[i], "--css=", 6) == 0) {
+			export_set_html_css(argv[i] + 6);
 		} else if (strcmp(argv[i], "--") == 0) {
 			if (i + 1 < argc) {
 				file_to_open = argv[++i];
@@ -1074,6 +1084,9 @@ int main(int argc, char *argv[])
 		g_editor.hint_bar_mode = cfg.hint_bar_mode;
 		g_editor.theme_id = cfg.theme_id;
 		theme_apply((ThemeId)g_editor.theme_id);
+		if (cfg.export_css[0] && export_get_html_css()[0] == '\0') {
+			export_set_html_css(cfg.export_css);
+		}
 	}
 	if (has_cli_wrap) {
 		editor_set_wrap_mode(&g_editor, cli_wrap_mode);

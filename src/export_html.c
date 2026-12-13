@@ -20,6 +20,31 @@ static void html_escape(FILE *f, const char *s, size_t len)
 	}
 }
 
+/** @brief Write smart-typography HTML5-escaped prose text. */
+static void html_escape_smart(FILE *f, const char *s, size_t len)
+{
+	if (!s || len == 0) return;
+	char stack_buf[1024];
+	char *heap_buf = NULL;
+	size_t need = len * 3 + 1;
+	char *dst = stack_buf;
+	size_t dcap = sizeof(stack_buf);
+	if (need > sizeof(stack_buf)) {
+		heap_buf = (char *)malloc(need);
+		if (heap_buf) {
+			dst = heap_buf;
+			dcap = need;
+		}
+	}
+	if (dst == stack_buf || heap_buf != NULL) {
+		size_t out_len = md_smart_typography(s, len, dst, dcap);
+		html_escape(f, dst, out_len);
+	} else {
+		html_escape(f, s, len);
+	}
+	free(heap_buf);
+}
+
 /** @brief Emit inline Markdown spans as HTML5 elements, rewriting internal linked `.md` URLs. */
 static void html_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 							 size_t start_idx, size_t end_idx,
@@ -116,22 +141,22 @@ static void html_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 
 		switch (sp.type) {
 		case MD_BOLD_TEXT:
-			fputs("<strong>", f); html_escape(f, txt, tlen); fputs("</strong>", f);
+			fputs("<strong>", f); html_escape_smart(f, txt, tlen); fputs("</strong>", f);
 			break;
 		case MD_ITALIC_TEXT:
-			fputs("<em>", f); html_escape(f, txt, tlen); fputs("</em>", f);
+			fputs("<em>", f); html_escape_smart(f, txt, tlen); fputs("</em>", f);
 			break;
 		case MD_BOLD_ITALIC_TEXT:
-			fputs("<strong><em>", f); html_escape(f, txt, tlen); fputs("</em></strong>", f);
+			fputs("<strong><em>", f); html_escape_smart(f, txt, tlen); fputs("</em></strong>", f);
 			break;
 		case MD_STRIKE_TEXT:
-			fputs("<del>", f); html_escape(f, txt, tlen); fputs("</del>", f);
+			fputs("<del>", f); html_escape_smart(f, txt, tlen); fputs("</del>", f);
 			break;
 		case MD_INLINE_CODE_TEXT:
 			fputs("<code>", f); html_escape(f, txt, tlen); fputs("</code>", f);
 			break;
 		default:
-			html_escape(f, txt, tlen);
+			html_escape_smart(f, txt, tlen);
 			break;
 		}
 		s++;
@@ -366,6 +391,26 @@ bool export_builtin_html(const ExportDocList *docs, const char *out_path,
 		  "    ul.task-list { list-style: none; padding-left: 1.2rem; }\n"
 		  "    hr.mde-doc-divider { border: none; border-top: 2px solid #d0d7de; margin: 2.5rem 0; }\n"
 		  "  </style>\n", f);
+	const char *custom_css = export_get_html_css();
+	if (custom_css && custom_css[0]) {
+		bool is_url = (strncmp(custom_css, "http://", 7) == 0 ||
+			       strncmp(custom_css, "https://", 8) == 0);
+		FILE *cf = is_url ? NULL : fopen(custom_css, "rb");
+		if (cf) {
+			fputs("  <style>\n", f);
+			char cbuf[1024];
+			size_t nread;
+			while ((nread = fread(cbuf, 1, sizeof(cbuf), cf)) > 0) {
+				fwrite(cbuf, 1, nread, f);
+			}
+			fputs("\n  </style>\n", f);
+			fclose(cf);
+		} else {
+			fputs("  <link rel=\"stylesheet\" href=\"", f);
+			html_escape(f, custom_css, strlen(custom_css));
+			fputs("\">\n", f);
+		}
+	}
 	fputs("</head>\n<body>\n", f);
 
 	for (size_t i = 0; i < docs->count; ++i) {

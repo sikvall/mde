@@ -371,6 +371,34 @@ static void render_inline_spans_wrapped(RenderedDoc *doc, RenderedLine **current
 		const char *span_text = raw_line + sp->start;
 		size_t span_len = sp->end - sp->start;
 
+		bool apply_smart = (sp->type != MD_INLINE_CODE_TEXT &&
+				    sp->type != MD_CODE_BLOCK_LINE &&
+				    sp->type != MD_CODE_FENCE &&
+				    sp->type != MD_CODE_KEYWORD &&
+				    sp->type != MD_CODE_STRING &&
+				    sp->type != MD_CODE_COMMENT &&
+				    sp->type != MD_CODE_NUMBER &&
+				    sp->type != MD_CODE_TYPE &&
+				    sp->type != MD_FOOTNOTE_REF);
+		char smart_stack[1024];
+		char *smart_heap = NULL;
+		if (apply_smart && span_len > 0) {
+			size_t need = span_len * 3 + 1;
+			char *dst = smart_stack;
+			size_t dcap = sizeof(smart_stack);
+			if (need > sizeof(smart_stack)) {
+				smart_heap = (char *)malloc(need);
+				if (smart_heap) {
+					dst = smart_heap;
+					dcap = need;
+				}
+			}
+			if (dst == smart_stack || smart_heap != NULL) {
+				span_len = md_smart_typography(span_text, span_len, dst, dcap);
+				span_text = dst;
+			}
+		}
+
 		if (max_width > 12) {
 			size_t pos = 0;
 			while (pos < span_len) {
@@ -406,6 +434,7 @@ static void render_inline_spans_wrapped(RenderedDoc *doc, RenderedLine **current
 			cur_col += utf8_visual_width_range(span_text, 0, span_len);
 		}
 
+		free(smart_heap);
 		i++;
 	}
 }

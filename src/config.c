@@ -53,6 +53,7 @@ void config_init_defaults(MdeConfig *cfg)
 	cfg->show_keybindings = true;
 	cfg->hint_bar_mode = HINT_BAR_FULL;
 	cfg->theme_id = 0;
+	cfg->export_css[0] = '\0';
 }
 
 /**
@@ -199,6 +200,8 @@ bool config_load(MdeConfig *cfg)
 			if (theme_parse_name(val, &tid)) {
 				cfg->theme_id = (int)tid;
 			}
+		} else if (strcmp(key, "export_css") == 0) {
+			snprintf(cfg->export_css, sizeof(cfg->export_css), "%s", val);
 		}
 	}
 
@@ -236,6 +239,7 @@ bool config_save(const MdeConfig *cfg)
 		fprintf(f, "show_keybindings=%s\n", cfg->show_keybindings ? "true" : "false") < 0 ||
 		fprintf(f, "hint_bar_mode=%s\n", hint_str) < 0 ||
 		fprintf(f, "theme=%s\n", theme_name((ThemeId)cfg->theme_id)) < 0 ||
+		(cfg->export_css[0] && fprintf(f, "export_css=%s\n", cfg->export_css) < 0) ||
 		fflush(f) != 0) {
 		ok = false;
 	}

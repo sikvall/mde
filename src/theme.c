@@ -7,7 +7,12 @@
 #define _XOPEN_SOURCE 700
 #define _XOPEN_SOURCE_EXTENDED 1
 #include "theme.h"
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 
 static ThemeId g_current_theme = THEME_DEFAULT;
 static bool g_colors_initialized = false;
@@ -17,6 +22,7 @@ static const char *const s_theme_names[THEME_COUNT] = {
 	"solarized-dark",
 	"solarized-light",
 	"nord",
+	"dracula",
 	"gruvbox",
 	"high-contrast"
 };
@@ -26,6 +32,7 @@ static const char *const s_theme_display[THEME_COUNT] = {
 	"Solarized Dark",
 	"Solarized Light",
 	"Nord",
+	"Dracula",
 	"Gruvbox Dark",
 	"High Contrast"
 };
@@ -150,6 +157,24 @@ static const ThemePalette256 s_palettes[THEME_COUNT] = {
 		254, 236, 110,
 		255, 237,
 		110, 108, 243, 139, 109
+	},
+	/* THEME_DRACULA */
+	{
+		255, -1,
+		141, 212, 84, 117, 215, 228,
+		61, 212,
+		255, 228, 215, 61,
+		84, 236, 253, 235,
+		61, 117, 61,
+		215, 84, 61,
+		61, 141, 141,
+		61, 235, 141, 237, 203,
+		255, 236, 212, 203,
+		16, 228, 16, 84,
+		60,
+		255, 236, 141,
+		255, 237,
+		212, 228, 61, 141, 117
 	},
 	/* THEME_GRUVBOX */
 	{
@@ -283,14 +308,138 @@ static void apply_palette_16(ThemeId id)
 	init_pair(CP_CODE_TYPE,         COLOR_MAGENTA, -1);
 }
 
+static ThemePalette256 g_active_palette;
+static bool g_active_palette_valid = false;
+
+static bool build_custom_theme_path(const char *name, char *out_path, size_t cap)
+{
+	if (!name || !name[0] || !out_path || cap == 0) return false;
+	for (const char *p = name; *p; ++p) {
+		if (*p == '/' || *p == '\\' || (*p == '.' && p[1] == '.'))
+			return false;
+	}
+	const char *xdg = getenv("XDG_CONFIG_HOME");
+	int n;
+	if (xdg && xdg[0]) {
+		n = snprintf(out_path, cap, "%s/mde/themes/%s.conf", xdg, name);
+	} else {
+		const char *home = getenv("HOME");
+		if (!home || !home[0]) return false;
+		n = snprintf(out_path, cap, "%s/.config/mde/themes/%s.conf", home, name);
+	}
+	return (n > 0 && (size_t)n < cap);
+}
+
+static bool parse_short_color(const char *val, short *out)
+{
+	if (!val || !val[0] || !out) return false;
+	char *end = NULL;
+	long v = strtol(val, &end, 10);
+	if (end == val || v < -1 || v > 255) return false;
+	*out = (short)v;
+	return true;
+}
+
+bool theme_load_custom(const char *name)
+{
+	char path[1024];
+	if (!build_custom_theme_path(name, path, sizeof(path))) return false;
+	FILE *f = fopen(path, "r");
+	if (!f) return false;
+
+	ThemePalette256 pal = g_active_palette_valid ? g_active_palette : s_palettes[g_current_theme];
+	char line[256];
+	while (fgets(line, sizeof(line), f)) {
+		char *p = line;
+		while (*p && isspace((unsigned char)*p)) p++;
+		if (*p == '#' || *p == '\0') continue;
+		char *eq = strchr(p, '=');
+		if (!eq) continue;
+		*eq = '\0';
+		char *k_end = eq;
+		while (k_end > p && isspace((unsigned char)k_end[-1])) *--k_end = '\0';
+		char *val = eq + 1;
+		while (*val && isspace((unsigned char)*val)) val++;
+		char *v_end = val + strlen(val);
+		while (v_end > val && isspace((unsigned char)v_end[-1])) *--v_end = '\0';
+
+		short c = 0;
+		if (!parse_short_color(val, &c)) continue;
+		if (strcmp(p, "h1") == 0) pal.h1 = c;
+		else if (strcmp(p, "h2") == 0) pal.h2 = c;
+		else if (strcmp(p, "h3") == 0) pal.h3 = c;
+		else if (strcmp(p, "h4") == 0) pal.h4 = c;
+		else if (strcmp(p, "h5") == 0) pal.h5 = c;
+		else if (strcmp(p, "h6") == 0) pal.h6 = c;
+		else if (strcmp(p, "marker") == 0) pal.marker = c;
+		else if (strcmp(p, "marker_active") == 0) pal.marker_act = c;
+		else if (strcmp(p, "bold") == 0) pal.bold = c;
+		else if (strcmp(p, "italic") == 0) pal.italic = c;
+		else if (strcmp(p, "code_fg") == 0) pal.code_fg = c;
+		else if (strcmp(p, "code_bg") == 0) pal.code_bg = c;
+		else if (strcmp(p, "link") == 0) pal.link = c;
+		else if (strcmp(p, "quote") == 0) pal.quote = c;
+		else if (strcmp(p, "keyword") == 0) pal.kw = c;
+		else if (strcmp(p, "string") == 0) pal.str = c;
+		else if (strcmp(p, "comment") == 0) pal.cmt = c;
+		else if (strcmp(p, "number") == 0) pal.num = c;
+		else if (strcmp(p, "type") == 0) pal.typ = c;
+	}
+	fclose(f);
+
+	g_active_palette = pal;
+	g_active_palette_valid = true;
+	if (g_colors_initialized && has_colors() && COLORS >= 256) {
+		apply_palette_256(&g_active_palette);
+	}
+	return true;
+}
+
+bool theme_save_custom(const char *name)
+{
+	char path[1024];
+	if (!build_custom_theme_path(name, path, sizeof(path))) return false;
+
+	/* Ensure parent directories exist */
+	char dir[1024];
+	snprintf(dir, sizeof(dir), "%s", path);
+	char *slash = strrchr(dir, '/');
+	if (slash) {
+		*slash = '\0';
+		char *parent = strrchr(dir, '/');
+		if (parent) {
+			*parent = '\0';
+			(void)mkdir(dir, 0755);
+			*parent = '/';
+		}
+		(void)mkdir(dir, 0755);
+	}
+
+	const ThemePalette256 *p = g_active_palette_valid ? &g_active_palette : &s_palettes[g_current_theme];
+	FILE *f = fopen(path, "w");
+	if (!f) return false;
+	fprintf(f, "# mde custom theme: %s\n", name);
+	fprintf(f, "h1 = %d\nh2 = %d\nh3 = %d\nh4 = %d\nh5 = %d\nh6 = %d\n",
+		p->h1, p->h2, p->h3, p->h4, p->h5, p->h6);
+	fprintf(f, "marker = %d\nmarker_active = %d\n", p->marker, p->marker_act);
+	fprintf(f, "bold = %d\nitalic = %d\n", p->bold, p->italic);
+	fprintf(f, "code_fg = %d\ncode_bg = %d\n", p->code_fg, p->code_bg);
+	fprintf(f, "link = %d\nquote = %d\n", p->link, p->quote);
+	fprintf(f, "keyword = %d\nstring = %d\ncomment = %d\nnumber = %d\ntype = %d\n",
+		p->kw, p->str, p->cmt, p->num, p->typ);
+	return (fclose(f) == 0);
+}
+
 void theme_apply(ThemeId id)
 {
 	if (id < 0 || id >= THEME_COUNT) id = THEME_DEFAULT;
 	g_current_theme = id;
+	g_active_palette = s_palettes[id];
+	g_active_palette_valid = true;
 	if (!g_colors_initialized || !has_colors()) return;
 
 	if (COLORS >= 256) {
-		apply_palette_256(&s_palettes[id]);
+		apply_palette_256(&g_active_palette);
 	} else {
 		apply_palette_16(id);
 	}

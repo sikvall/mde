@@ -32,6 +32,22 @@ void set_str(char *dst, size_t cap, const char *msg)
 	}
 }
 
+static char g_export_html_css[512] = "";
+
+void export_set_html_css(const char *css_path)
+{
+	if (!css_path || !css_path[0]) {
+		g_export_html_css[0] = '\0';
+	} else {
+		snprintf(g_export_html_css, sizeof(g_export_html_css), "%s", css_path);
+	}
+}
+
+const char *export_get_html_css(void)
+{
+	return g_export_html_css;
+}
+
 /** @brief Return the human-readable display name for an ExportFormat. */
 const char *export_format_name(ExportFormat fmt)
 {
@@ -41,6 +57,7 @@ const char *export_format_name(ExportFormat fmt)
 	case EXPORT_EPUB:  return "EPUB";
 	case EXPORT_LATEX: return "LaTeX";
 	case EXPORT_MAN:   return "Man";
+	case EXPORT_PDF:   return "PDF";
 	default:           return "Unknown";
 	}
 }
@@ -54,6 +71,7 @@ const char *export_format_ext(ExportFormat fmt)
 	case EXPORT_EPUB:  return ".epub";
 	case EXPORT_LATEX: return ".tex";
 	case EXPORT_MAN:   return ".1";
+	case EXPORT_PDF:   return ".pdf";
 	default:           return ".out";
 	}
 }
@@ -86,8 +104,9 @@ void export_default_path(const char *src_path, ExportFormat fmt, char *out_path,
 }
 
 /** @brief Scan PATH for an executable pandoc binary. */
-bool export_has_pandoc(void)
+static bool has_executable_in_path(const char *exe)
 {
+	if (!exe || !exe[0]) return false;
 	const char *path_env = getenv("PATH");
 	if (!path_env || !path_env[0]) return false;
 
@@ -99,7 +118,7 @@ bool export_has_pandoc(void)
 	char *dir = strtok_r(path_copy, ":", &saveptr);
 	while (dir) {
 		char candidate[PATH_MAX];
-		snprintf(candidate, sizeof(candidate), "%s/pandoc", dir[0] ? dir : ".");
+		snprintf(candidate, sizeof(candidate), "%s/%s", dir[0] ? dir : ".", exe);
 		if (access(candidate, X_OK) == 0) {
 			found = true;
 			break;
@@ -109,6 +128,11 @@ bool export_has_pandoc(void)
 
 	free(path_copy);
 	return found;
+}
+
+bool export_has_pandoc(void)
+{
+	return has_executable_in_path("pandoc");
 }
 
 /**
@@ -690,12 +714,20 @@ static bool export_via_pandoc(const ExportDocList *docs, ExportFormat fmt, const
 
 	const char *pandoc_to = "html5";
 	bool standalone = true;
+	const char *pdf_engine = NULL;
 	switch (fmt) {
 	case EXPORT_HTML:  pandoc_to = "html5";    standalone = true;  break;
 	case EXPORT_XML:   pandoc_to = "docbook5"; standalone = true;  break;
 	case EXPORT_EPUB:  pandoc_to = "epub3";    standalone = false; break;
 	case EXPORT_LATEX: pandoc_to = "latex";    standalone = true;  break;
 	case EXPORT_MAN:   pandoc_to = "man";      standalone = true;  break;
+	case EXPORT_PDF:
+		pandoc_to = NULL;
+		standalone = false;
+		if (has_executable_in_path("xelatex")) pdf_engine = "xelatex";
+		else if (has_executable_in_path("pdflatex")) pdf_engine = "pdflatex";
+		else if (has_executable_in_path("weasyprint")) pdf_engine = "weasyprint";
+		break;
 	default: break;
 	}
 
@@ -731,7 +763,7 @@ static bool export_via_pandoc(const ExportDocList *docs, ExportFormat fmt, const
 		dup2(err_pipe[1], STDERR_FILENO);
 		close(err_pipe[1]);
 
-		size_t max_args = 16 + docs->count;
+		size_t max_args = 24 + docs->count;
 		char **argv = (char **)calloc(max_args, sizeof(char *));
 		if (!argv) _exit(126);
 
@@ -742,19 +774,33 @@ static bool export_via_pandoc(const ExportDocList *docs, ExportFormat fmt, const
 		char arg_s[] = "-s";
 		char arg_meta[] = "--metadata";
 		char arg_res[] = "--resource-path";
+		char arg_css[] = "--css";
+		char arg_pdf_eng[] = "--pdf-engine";
 		char arg_o[] = "-o";
-		char *arg_to = strdup(pandoc_to);
+		char *arg_to = pandoc_to ? strdup(pandoc_to) : NULL;
 		char *arg_out = strdup(out_path);
-		if (!arg_to || !arg_out) _exit(126);
+		char *arg_css_val = (fmt == EXPORT_HTML && g_export_html_css[0]) ? strdup(g_export_html_css) : NULL;
+		char *arg_pdf_val = pdf_engine ? strdup(pdf_engine) : NULL;
+		if ((pandoc_to && !arg_to) || !arg_out) _exit(126);
 
 		size_t argc = 0;
 		argv[argc++] = arg_pandoc;
 		argv[argc++] = arg_f;
 		argv[argc++] = arg_md;
-		argv[argc++] = arg_t;
-		argv[argc++] = arg_to;
+		if (arg_to) {
+			argv[argc++] = arg_t;
+			argv[argc++] = arg_to;
+		}
 		if (standalone) {
 			argv[argc++] = arg_s;
+		}
+		if (arg_css_val) {
+			argv[argc++] = arg_css;
+			argv[argc++] = arg_css_val;
+		}
+		if (arg_pdf_val) {
+			argv[argc++] = arg_pdf_eng;
+			argv[argc++] = arg_pdf_val;
 		}
 		argv[argc++] = arg_meta;
 		argv[argc++] = meta_title;
@@ -1140,6 +1186,12 @@ bool export_document_ex(const Buffer *buf, ExportFormat fmt, const char *out_pat
 			return false;
 		}
 		use_pandoc = true;
+	} else if (engine == EXPORT_ENGINE_BUILTIN) {
+		if (fmt == EXPORT_PDF) {
+			set_str(err_msg, err_cap, "PDF export requires Pandoc (pdflatex, xelatex, or weasyprint)");
+			return false;
+		}
+		use_pandoc = false;
 	} else if (engine == EXPORT_ENGINE_AUTO) {
 		/* Use native built-in converters where available; pandoc is only used */
 		/* as a fallback if a format lacks a native converter. */
@@ -1150,6 +1202,13 @@ bool export_document_ex(const Buffer *buf, ExportFormat fmt, const char *out_pat
 		case EXPORT_LATEX:
 		case EXPORT_MAN:
 			use_pandoc = false;
+			break;
+		case EXPORT_PDF:
+			if (!has_pandoc) {
+				set_str(err_msg, err_cap, "PDF export requires pandoc (with pdflatex, xelatex, or weasyprint)");
+				return false;
+			}
+			use_pandoc = true;
 			break;
 		default:
 			use_pandoc = has_pandoc;

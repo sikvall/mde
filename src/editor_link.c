@@ -1025,7 +1025,39 @@ static size_t toc_body_start_row(const Buffer *buf)
 	return 0;
 }
 
-/** @brief Generate and insert a multi-level numbered TOC (H1-H3) at the cursor position. */
+/** @brief Return true if line (trimmed) is a `[TOC]` placeholder (case-insensitive). */
+static bool line_is_toc_placeholder(const char *line, size_t len)
+{
+	if (!line) return false;
+	size_t s = 0;
+	while (s < len && isspace((unsigned char)line[s])) s++;
+	size_t e = len;
+	while (e > s && isspace((unsigned char)line[e - 1])) e--;
+	return (e - s == 5 && strncasecmp(line + s, "[TOC]", 5) == 0);
+}
+
+/** @brief Return true if line (trimmed) is `<!-- toc -->` (closing=false) or `<!-- /toc -->` (closing=true). */
+static bool line_is_toc_comment_marker(const char *line, size_t len, bool closing)
+{
+	if (!line) return false;
+	size_t s = 0;
+	while (s < len && isspace((unsigned char)line[s])) s++;
+	size_t e = len;
+	while (e > s && isspace((unsigned char)line[e - 1])) e--;
+	if (e - s < 7) return false;
+	if (strncmp(line + s, "<!--", 4) != 0) return false;
+	if (strncmp(line + e - 3, "-->", 3) != 0) return false;
+	size_t inner_s = s + 4;
+	size_t inner_e = e - 3;
+	while (inner_s < inner_e && isspace((unsigned char)line[inner_s])) inner_s++;
+	while (inner_e > inner_s && isspace((unsigned char)line[inner_e - 1])) inner_e--;
+	if (closing) {
+		return (inner_e - inner_s == 4 && strncasecmp(line + inner_s, "/toc", 4) == 0);
+	}
+	return (inner_e - inner_s == 3 && strncasecmp(line + inner_s, "toc", 3) == 0);
+}
+
+/** @brief Generate and insert (or refresh in-place) a multi-level numbered TOC (H1-H3). */
 bool editor_insert_toc(Editor *ed)
 {
 	if (!ed)
@@ -1193,6 +1225,82 @@ bool editor_insert_toc(Editor *ed)
 	}
 
 	free(entries);
+
+	/* 1. If cursor is on a [TOC] placeholder line, replace that line in-place */
+	const char *cur_line = buffer_line(&ed->buffer, ed->cursor_row);
+	size_t cur_len = buffer_line_len(&ed->buffer, ed->cursor_row);
+	if (line_is_toc_placeholder(cur_line, cur_len)) {
+		ed->mark_active = true;
+		ed->mark_row = ed->cursor_row;
+		ed->mark_col = 0;
+		ed->cursor_col = cur_len;
+		bool ok = editor_paste_text(ed, toc, out_len);
+		free(toc);
+		if (ok) {
+			editor_set_status(ed, "Replaced [TOC] (%zu heading%s)",
+					  count, count == 1 ? "" : "s");
+		}
+		return ok;
+	}
+
+	/* 2. If document contains <!-- toc --> ... <!-- /toc --> markers, refresh in-place */
+	bool has_open = false;
+	size_t toc_open_row = 0;
+	bool has_close = false;
+	size_t toc_close_row = 0;
+	MdFenceState m_fence;
+	memset(&m_fence, 0, sizeof(m_fence));
+	for (size_t r = 0; r < total; ++r) {
+		const char *l = buffer_line(&ed->buffer, r);
+		size_t llen = buffer_line_len(&ed->buffer, r);
+		bool was_in = m_fence.in_code_block;
+		MdParsedLine mpl;
+		md_parse_line_state(l, llen, &m_fence, &mpl);
+		md_parsed_line_free(&mpl);
+		if (was_in || m_fence.in_code_block)
+			continue;
+		if (!has_open && line_is_toc_comment_marker(l, llen, false)) {
+			has_open = true;
+			toc_open_row = r;
+		} else if (has_open && line_is_toc_comment_marker(l, llen, true)) {
+			has_close = true;
+			toc_close_row = r;
+			break;
+		}
+	}
+
+	if (has_open && has_close && toc_close_row > toc_open_row) {
+		/* Append trailing newline so <!-- /toc --> stays on its own line */
+		char *toc_nl = (char *)realloc(toc, out_len + 2);
+		if (!toc_nl) {
+			free(toc);
+			return false;
+		}
+		toc = toc_nl;
+		toc[out_len++] = '\n';
+		toc[out_len] = '\0';
+
+		if (toc_close_row > toc_open_row + 1) {
+			ed->mark_active = true;
+			ed->mark_row = toc_open_row + 1;
+			ed->mark_col = 0;
+			ed->cursor_row = toc_close_row;
+			ed->cursor_col = 0;
+		} else {
+			ed->mark_active = false;
+			ed->cursor_row = toc_close_row;
+			ed->cursor_col = 0;
+		}
+		bool ok = editor_paste_text(ed, toc, out_len);
+		free(toc);
+		if (ok) {
+			editor_set_status(ed, "Refreshed TOC block (%zu heading%s)",
+					  count, count == 1 ? "" : "s");
+		}
+		return ok;
+	}
+
+	/* 3. Default: insert at cursor position */
 	bool ok = editor_paste_text(ed, toc, out_len);
 	free(toc);
 

@@ -4559,6 +4559,241 @@ static void test_ux_themes_syntax_and_links(void)
 	}
 }
 
+static void test_append_line(Buffer *b, const char *s)
+{
+	size_t last = buffer_line_count(b) - 1;
+	buffer_split_line(b, last, buffer_line_len(b, last), 1);
+	buffer_replace_line(b, last + 1, s, strlen(s), 1);
+}
+
+static void test_plan_p1_p2_p3(void)
+{
+	printf("--- Testing PLAN P1/P2/P3 Features (BOM, Landmarks, TOC Refresh, Dracula, CSS/PDF, Smart Typography, Slugs) ---\n");
+
+	/* P1 #1: UTF-8 BOM ingestion in buffer_load() and epub_parse_front_matter() */
+	{
+		const char *bom_path = "/tmp/mde_test_bom.md";
+		FILE *f = fopen(bom_path, "wb");
+		TEST_ASSERT(f != NULL, "Created temp UTF-8 BOM file");
+		if (f) {
+			const char content[] = "\xEF\xBB\xBF---\ntitle: BOM Book\nauthor: Tester\n---\n# Heading One\n";
+			fwrite(content, 1, sizeof(content) - 1, f);
+			fclose(f);
+		}
+		Buffer b;
+		buffer_init(&b);
+		TEST_ASSERT(buffer_load(&b, bom_path), "buffer_load succeeded on UTF-8 BOM file");
+		TEST_ASSERT(strcmp(buffer_line(&b, 0), "---") == 0, "buffer_load stripped UTF-8 BOM on line 0");
+		EpubMetadata meta;
+		memset(&meta, 0, sizeof(meta));
+		size_t body_start = 0;
+		TEST_ASSERT(epub_parse_front_matter(&b, &meta, &body_start),
+			    "epub_parse_front_matter parses YAML after buffer_load BOM strip");
+		TEST_ASSERT(strcmp(meta.title, "BOM Book") == 0 && body_start == 4,
+			    "Parsed title and body_start accurately from BOM file");
+		buffer_free(&b);
+		remove(bom_path);
+
+		/* Also verify epub_parse_front_matter handles in-memory BOM directly */
+		Buffer bm;
+		buffer_init(&bm);
+		buffer_replace_line(&bm, 0, "\xEF\xBB\xBF---", 6, 1);
+		test_append_line(&bm, "title: InMem BOM");
+		test_append_line(&bm, "---");
+		test_append_line(&bm, "# Body");
+		memset(&meta, 0, sizeof(meta));
+		body_start = 0;
+		TEST_ASSERT(epub_parse_front_matter(&bm, &meta, &body_start) &&
+			    strcmp(meta.title, "InMem BOM") == 0,
+			    "epub_parse_front_matter strips in-memory UTF-8 BOM on line 0");
+		buffer_free(&bm);
+	}
+
+	/* P1 #3: EPUB 3 Landmark Navigation in EPUB/nav.xhtml */
+	{
+		Buffer eb;
+		buffer_init(&eb);
+		buffer_replace_line(&eb, 0, "# Chapter One", 13, 1);
+		test_append_line(&eb, "Hello EPUB landmarks.");
+		const char *epub_path = "/tmp/mde_test_landmarks.epub";
+		char err[256] = {0};
+		bool ok = export_document_ex(&eb, EXPORT_EPUB, epub_path, EXPORT_ENGINE_BUILTIN,
+					     false, NULL, NULL, 0, err, sizeof(err));
+		TEST_ASSERT(ok, "EPUB 3 export succeeded for landmarks check");
+		if (ok) {
+			int zerr = 0;
+			zip_t *za = zip_open(epub_path, ZIP_RDONLY, &zerr);
+			TEST_ASSERT(za != NULL, "Opened EPUB zip archive");
+			if (za) {
+				zip_stat_t st;
+				if (zip_stat(za, "EPUB/nav.xhtml", 0, &st) == 0) {
+					zip_file_t *zf = zip_fopen(za, "EPUB/nav.xhtml", 0);
+					char *nav_buf = (char *)malloc((size_t)st.size + 1);
+					if (zf && nav_buf) {
+						zip_int64_t nr = zip_fread(zf, nav_buf, st.size);
+						nav_buf[nr > 0 ? nr : 0] = '\0';
+						TEST_ASSERT(strstr(nav_buf, "epub:type=\"landmarks\"") != NULL,
+							    "EPUB/nav.xhtml contains epub:type=\"landmarks\"");
+						TEST_ASSERT(strstr(nav_buf, "epub:type=\"bodymatter\"") != NULL,
+							    "EPUB/nav.xhtml landmarks includes bodymatter");
+						TEST_ASSERT(strstr(nav_buf, "epub:type=\"toc\"") != NULL,
+							    "EPUB/nav.xhtml landmarks includes toc");
+					}
+					free(nav_buf);
+					if (zf) zip_fclose(zf);
+				}
+				zip_close(za);
+			}
+		}
+		buffer_free(&eb);
+		remove(epub_path);
+	}
+
+	/* P2 #4: In-place TOC refresher ([TOC] and <!-- toc --> ... <!-- /toc -->) */
+	{
+		Editor ted;
+		editor_init(&ted, NULL);
+		buffer_replace_line(&ted.buffer, 0, "[TOC]", 5, 1);
+		test_append_line(&ted.buffer, "# Intro");
+		test_append_line(&ted.buffer, "## Setup");
+		ted.cursor_row = 0;
+		ted.cursor_col = 2;
+		TEST_ASSERT(editor_insert_toc(&ted), "editor_insert_toc replaces [TOC] placeholder");
+		TEST_ASSERT(strcmp(buffer_line(&ted.buffer, 0), "1. [Intro](#intro)") == 0,
+			    "[TOC] line replaced with generated TOC entry 1");
+		TEST_ASSERT(strstr(buffer_line(&ted.buffer, 1), "[Setup](#setup)") != NULL,
+			    "[TOC] replacement includes nested heading");
+		editor_free(&ted);
+
+		Editor ced;
+		editor_init(&ced, NULL);
+		buffer_replace_line(&ced.buffer, 0, "Before", 6, 1);
+		test_append_line(&ced.buffer, "<!-- toc -->");
+		test_append_line(&ced.buffer, "1. [Stale](#stale)");
+		test_append_line(&ced.buffer, "<!-- /toc -->");
+		test_append_line(&ced.buffer, "# Fresh Heading");
+		ced.cursor_row = 4;
+		ced.cursor_col = 0;
+		TEST_ASSERT(editor_insert_toc(&ced), "editor_insert_toc refreshes <!-- toc --> block in-place");
+		TEST_ASSERT(strcmp(buffer_line(&ced.buffer, 0), "Before") == 0 &&
+			    strcmp(buffer_line(&ced.buffer, 1), "<!-- toc -->") == 0 &&
+			    strcmp(buffer_line(&ced.buffer, 2), "1. [Fresh Heading](#fresh-heading)") == 0 &&
+			    strcmp(buffer_line(&ced.buffer, 3), "<!-- /toc -->") == 0 &&
+			    strcmp(buffer_line(&ced.buffer, 4), "# Fresh Heading") == 0,
+			    "<!-- toc --> block refreshed cleanly without disturbing surrounding lines");
+		editor_free(&ced);
+	}
+
+	/* P2 #5 & #6: Dracula theme, custom theme persistence, Markdown fenced code highlighting */
+	{
+		ThemeId tid = THEME_DEFAULT;
+		TEST_ASSERT(theme_parse_name("dracula", &tid) && tid == THEME_DRACULA,
+			    "theme_parse_name recognizes dracula");
+		theme_apply(THEME_DRACULA);
+
+		char tmp_xdg[] = "/tmp/mde_ctheme_XXXXXX";
+		TEST_ASSERT(mkdtemp(tmp_xdg) != NULL, "Created temp XDG dir for custom theme test");
+		const char *old_xdg = getenv("XDG_CONFIG_HOME");
+		char saved_xdg[PATH_MAX] = {0};
+		if (old_xdg) snprintf(saved_xdg, sizeof(saved_xdg), "%s", old_xdg);
+		setenv("XDG_CONFIG_HOME", tmp_xdg, 1);
+		TEST_ASSERT(theme_save_custom("mycustom"), "theme_save_custom writes theme .conf");
+		TEST_ASSERT(theme_load_custom("mycustom"), "theme_load_custom loads saved theme .conf");
+		if (old_xdg) setenv("XDG_CONFIG_HOME", saved_xdg, 1);
+		else unsetenv("XDG_CONFIG_HOME");
+		char tpath[PATH_MAX], tdir[PATH_MAX], mdir[PATH_MAX];
+		snprintf(tpath, sizeof(tpath), "%s/mde/themes/mycustom.conf", tmp_xdg);
+		snprintf(tdir, sizeof(tdir), "%s/mde/themes", tmp_xdg);
+		snprintf(mdir, sizeof(mdir), "%s/mde", tmp_xdg);
+		remove(tpath);
+		rmdir(tdir);
+		rmdir(mdir);
+		rmdir(tmp_xdg);
+		theme_apply(THEME_DEFAULT);
+
+		MdFenceState st;
+		memset(&st, 0, sizeof(st));
+		MdParsedLine pl;
+		md_parse_line_state("```markdown", 11, &st, &pl);
+		md_parsed_line_free(&pl);
+		md_parse_line_state("# Heading", 9, &st, &pl);
+		TEST_ASSERT(pl.span_count == 1 && pl.spans[0].type == MD_CODE_KEYWORD,
+			    "Markdown fenced code block highlights heading as MD_CODE_KEYWORD");
+		md_parsed_line_free(&pl);
+		md_parse_line_state("- item with `code` and [link](url)", 34, &st, &pl);
+		bool has_str = false, has_type = false;
+		for (size_t i = 0; i < pl.span_count; ++i) {
+			if (pl.spans[i].type == MD_CODE_STRING) has_str = true;
+			if (pl.spans[i].type == MD_CODE_TYPE) has_type = true;
+		}
+		TEST_ASSERT(has_str && has_type,
+			    "Markdown fenced code block highlights inline code and links");
+		md_parsed_line_free(&pl);
+	}
+
+	/* P2 #7: Custom HTML CSS & PDF export format */
+	{
+		TEST_ASSERT(strcmp(export_format_name(EXPORT_PDF), "PDF") == 0 &&
+			    strcmp(export_format_ext(EXPORT_PDF), ".pdf") == 0,
+			    "EXPORT_PDF has name 'PDF' and extension '.pdf'");
+		const char *css_path = "/tmp/mde_custom_test.css";
+		const char *html_path = "/tmp/mde_custom_css_out.html";
+		write_text_file(css_path, "body { background: #fafafa; }\n");
+		export_set_html_css(css_path);
+
+		Buffer hb;
+		buffer_init(&hb);
+		buffer_replace_line(&hb, 0, "Say \"hello\" -- it's `raw -- \"code\"`...", 38, 1);
+		char err[256] = {0};
+		TEST_ASSERT(export_document_ex(&hb, EXPORT_HTML, html_path, EXPORT_ENGINE_BUILTIN,
+					       false, NULL, NULL, 0, err, sizeof(err)),
+			    "HTML export with custom CSS succeeded");
+		char *html = read_entire_file(html_path);
+		TEST_ASSERT(html != NULL && strstr(html, "background: #fafafa;") != NULL,
+			    "HTML export inlined custom local CSS file");
+		/* P3 #8: Smart typography in HTML export (prose transformed, inline code untouched) */
+		TEST_ASSERT(html != NULL &&
+			    strstr(html, "\xE2\x80\x9C" "hello" "\xE2\x80\x9D") != NULL &&
+			    strstr(html, "\xE2\x80\x93") != NULL &&
+			    strstr(html, "it\xE2\x80\x99s") != NULL &&
+			    strstr(html, "\xE2\x80\xA6") != NULL &&
+			    strstr(html, "<code>raw -- &quot;code&quot;</code>") != NULL,
+			    "HTML export applies smart typography to prose while preserving inline code");
+		free(html);
+		export_set_html_css(NULL);
+		buffer_free(&hb);
+		remove(css_path);
+		remove(html_path);
+	}
+
+	/* P3 #8: Smart typography in preview renderer */
+	{
+		char out[128];
+		md_smart_typography("a --- b -- c \"hi\" 'ok'...", 25, out, sizeof(out));
+		TEST_ASSERT(strstr(out, "\xE2\x80\x94") != NULL &&
+			    strstr(out, "\xE2\x80\x93") != NULL &&
+			    strstr(out, "\xE2\x80\x9C" "hi" "\xE2\x80\x9D") != NULL &&
+			    strstr(out, "\xE2\x80\x98" "ok" "\xE2\x80\x99") != NULL &&
+			    strstr(out, "\xE2\x80\xA6") != NULL,
+			    "md_smart_typography converts em-dash, en-dash, curly quotes, and ellipsis");
+	}
+
+	/* P3 #9: Optional ASCII transliteration for heading slugs */
+	{
+		char slug[128];
+		const char *heading = "\xC3\x85ngstr\xC3\xB6m & Caf\xC3\xA9"; /* Ångström & Café */
+		md_slug_set_ascii_translit(false);
+		md_slugify_heading(heading, strlen(heading), slug, sizeof(slug));
+		TEST_ASSERT(strstr(slug, "\xC3\xA9") != NULL,
+			    "Default slugifier preserves UTF-8 diacritics");
+		md_slug_set_ascii_translit(true);
+		md_slugify_heading(heading, strlen(heading), slug, sizeof(slug));
+		TEST_ASSERT(strcmp(slug, "angstrom-cafe") == 0,
+			    "ASCII transliteration converts 'Ångström & Café' to 'angstrom-cafe'");
+		md_slug_set_ascii_translit(false);
+	}
+}
+
 int main(void)
 {
 	setlocale(LC_ALL, "");
@@ -4605,6 +4840,7 @@ int main(void)
 	test_p2_editor_structured_ux();
 	test_scroll_to_bottom_all_modes();
 	test_ux_themes_syntax_and_links();
+	test_plan_p1_p2_p3();
 
 	printf("==========================================\n");
 	printf("Test Results: %d / %d tests passed (%.1f%%)\n",

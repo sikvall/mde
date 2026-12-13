@@ -29,6 +29,7 @@ typedef struct {
 	bool show_keybindings; /**< Whether bottom shortcut hint rows are displayed */
 	HintBarMode hint_bar_mode; /**< Bottom shortcut bar mode (Full, Compact, Hidden) */
 	int theme_id;          /**< Active color theme identifier (ThemeId) */
+	char export_css[512];  /**< Optional custom CSS stylesheet path/URL for HTML export */
 } MdeConfig;
 
 /**

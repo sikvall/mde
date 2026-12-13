@@ -8,6 +8,7 @@
 #include "markdown.h"
 #include "utf8.h"
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -489,22 +490,137 @@ static void parse_inlines(const char *text, size_t text_len, size_t base_offset,
 }
 
 /** @brief Convert heading text into a lowercase hyphenated URL anchor slug (preserving UTF-8). */
+static bool g_slug_ascii_translit = false;
+
+void md_slug_set_ascii_translit(bool enable)
+{
+	g_slug_ascii_translit = enable;
+}
+
+bool md_slug_get_ascii_translit(void)
+{
+	return g_slug_ascii_translit;
+}
+
+static uint32_t decode_utf8_cp(const char *s, size_t rem, size_t *out_len)
+{
+	unsigned char b0 = (unsigned char)s[0];
+	if (b0 < 0x80) {
+		*out_len = 1;
+		return b0;
+	}
+	if ((b0 & 0xE0) == 0xC0 && rem >= 2 && ((unsigned char)s[1] & 0xC0) == 0x80) {
+		*out_len = 2;
+		return ((uint32_t)(b0 & 0x1F) << 6) | (uint32_t)((unsigned char)s[1] & 0x3F);
+	}
+	if ((b0 & 0xF0) == 0xE0 && rem >= 3 &&
+	    ((unsigned char)s[1] & 0xC0) == 0x80 && ((unsigned char)s[2] & 0xC0) == 0x80) {
+		*out_len = 3;
+		return ((uint32_t)(b0 & 0x0F) << 12) |
+		       ((uint32_t)((unsigned char)s[1] & 0x3F) << 6) |
+		       (uint32_t)((unsigned char)s[2] & 0x3F);
+	}
+	if ((b0 & 0xF8) == 0xF0 && rem >= 4 &&
+	    ((unsigned char)s[1] & 0xC0) == 0x80 &&
+	    ((unsigned char)s[2] & 0xC0) == 0x80 &&
+	    ((unsigned char)s[3] & 0xC0) == 0x80) {
+		*out_len = 4;
+		return ((uint32_t)(b0 & 0x07) << 18) |
+		       ((uint32_t)((unsigned char)s[1] & 0x3F) << 12) |
+		       ((uint32_t)((unsigned char)s[2] & 0x3F) << 6) |
+		       (uint32_t)((unsigned char)s[3] & 0x3F);
+	}
+	*out_len = 1;
+	return 0xFFFD;
+}
+
+static const char *translit_latin_cp(uint32_t cp)
+{
+	switch (cp) {
+	case 0x00C0: case 0x00C1: case 0x00C2: case 0x00C3: case 0x00C4: case 0x00C5:
+	case 0x00E0: case 0x00E1: case 0x00E2: case 0x00E3: case 0x00E4: case 0x00E5:
+	case 0x0100: case 0x0101: case 0x0102: case 0x0103: case 0x0104: case 0x0105:
+		return "a";
+	case 0x00C6: case 0x00E6:
+		return "ae";
+	case 0x00C7: case 0x00E7: case 0x0106: case 0x0107: case 0x010C: case 0x010D:
+		return "c";
+	case 0x00D0: case 0x00F0: case 0x010E: case 0x010F: case 0x0110: case 0x0111:
+		return "d";
+	case 0x00C8: case 0x00C9: case 0x00CA: case 0x00CB:
+	case 0x00E8: case 0x00E9: case 0x00EA: case 0x00EB:
+	case 0x0112: case 0x0113: case 0x0118: case 0x0119: case 0x011A: case 0x011B:
+		return "e";
+	case 0x00CC: case 0x00CD: case 0x00CE: case 0x00CF:
+	case 0x00EC: case 0x00ED: case 0x00EE: case 0x00EF:
+	case 0x012A: case 0x012B:
+		return "i";
+	case 0x0141: case 0x0142:
+		return "l";
+	case 0x00D1: case 0x00F1: case 0x0143: case 0x0144: case 0x0147: case 0x0148:
+		return "n";
+	case 0x00D2: case 0x00D3: case 0x00D4: case 0x00D5: case 0x00D6: case 0x00D8:
+	case 0x00F2: case 0x00F3: case 0x00F4: case 0x00F5: case 0x00F6: case 0x00F8:
+	case 0x014C: case 0x014D:
+		return "o";
+	case 0x0152: case 0x0153:
+		return "oe";
+	case 0x0158: case 0x0159:
+		return "r";
+	case 0x00DF:
+		return "ss";
+	case 0x015A: case 0x015B: case 0x0160: case 0x0161:
+		return "s";
+	case 0x00DE: case 0x00FE:
+		return "th";
+	case 0x00D9: case 0x00DA: case 0x00DB: case 0x00DC:
+	case 0x00F9: case 0x00FA: case 0x00FB: case 0x00FC:
+	case 0x016A: case 0x016B: case 0x016E: case 0x016F:
+		return "u";
+	case 0x00DD: case 0x00FD: case 0x00FF: case 0x0178:
+		return "y";
+	case 0x0179: case 0x017A: case 0x017B: case 0x017C: case 0x017D: case 0x017E:
+		return "z";
+	default:
+		return NULL;
+	}
+}
+
 void md_slugify_heading(const char *text, size_t len, char *out_slug, size_t cap)
 {
 	if (!out_slug || cap == 0) return;
 	size_t pos = 0;
 	bool prev_dash = true;
-	for (size_t i = 0; i < len && pos + 1 < cap; ++i) {
+	for (size_t i = 0; i < len && pos + 1 < cap; ) {
 		unsigned char c = (unsigned char)text[i];
 		if (isalnum(c)) {
 			out_slug[pos++] = (char)tolower(c);
 			prev_dash = false;
+			i++;
 		} else if (c >= 0x80) {
-			out_slug[pos++] = (char)c;
-			prev_dash = false;
+			if (g_slug_ascii_translit) {
+				size_t clen = 0;
+				uint32_t cp = decode_utf8_cp(text + i, len - i, &clen);
+				if (clen == 0) clen = 1;
+				const char *tr = translit_latin_cp(cp);
+				if (tr) {
+					for (size_t t = 0; tr[t] && pos + 1 < cap; ++t) {
+						out_slug[pos++] = tr[t];
+					}
+					prev_dash = false;
+				}
+				i += clen;
+			} else {
+				out_slug[pos++] = (char)c;
+				prev_dash = false;
+				i++;
+			}
 		} else if ((c == ' ' || c == '-' || c == '_') && !prev_dash) {
 			out_slug[pos++] = '-';
 			prev_dash = true;
+			i++;
+		} else {
+			i++;
 		}
 	}
 	while (pos > 0 && out_slug[pos - 1] == '-') pos--;
@@ -544,7 +660,8 @@ typedef enum {
 	CODE_LANG_SH,
 	CODE_LANG_PY,
 	CODE_LANG_JSON,
-	CODE_LANG_HTML
+	CODE_LANG_HTML,
+	CODE_LANG_MD
 } CodeLangKind;
 
 static CodeLangKind detect_code_lang(const char *lang)
@@ -571,6 +688,10 @@ static CodeLangKind detect_code_lang(const char *lang)
 	    strcasecmp(lang, "xml") == 0 || strcasecmp(lang, "xhtml") == 0 ||
 	    strcasecmp(lang, "svg") == 0) {
 		return CODE_LANG_HTML;
+	}
+	if (strcasecmp(lang, "markdown") == 0 || strcasecmp(lang, "md") == 0 ||
+	    strcasecmp(lang, "mdown") == 0) {
+		return CODE_LANG_MD;
 	}
 	return CODE_LANG_NONE;
 }
@@ -649,6 +770,57 @@ static void md_tokenize_code_line(const char *line, size_t len, const char *lang
 
 	size_t i = 0;
 	size_t plain_start = 0;
+
+	/* Markdown fenced code block highlighting */
+	if (kind == CODE_LANG_MD) {
+		size_t ws = 0;
+		while (ws < len && (line[ws] == ' ' || line[ws] == '\t')) ws++;
+		if (ws < len && line[ws] == '#') {
+			emit_code_plain(out_line, &plain_start, ws);
+			md_parsed_line_add_span(out_line, ws, len, MD_CODE_KEYWORD);
+			return;
+		}
+		if (ws < len && line[ws] == '>') {
+			emit_code_plain(out_line, &plain_start, ws);
+			md_parsed_line_add_span(out_line, ws, len, MD_CODE_COMMENT);
+			return;
+		}
+		if (ws + 1 < len && (line[ws] == '-' || line[ws] == '*' || line[ws] == '+') && line[ws + 1] == ' ') {
+			emit_code_plain(out_line, &plain_start, ws);
+			md_parsed_line_add_span(out_line, ws, ws + 1, MD_CODE_TYPE);
+			i = ws + 1;
+			plain_start = i;
+		}
+		while (i < len) {
+			if (line[i] == '`') {
+				size_t end = i + 1;
+				while (end < len && line[end] != '`') end++;
+				if (end < len) end++;
+				emit_code_plain(out_line, &plain_start, i);
+				md_parsed_line_add_span(out_line, i, end, MD_CODE_STRING);
+				i = end;
+				plain_start = i;
+				continue;
+			}
+			if (line[i] == '[') {
+				size_t rb = i + 1;
+				while (rb < len && line[rb] != ']') rb++;
+				if (rb + 1 < len && line[rb] == ']' && line[rb + 1] == '(') {
+					size_t rp = rb + 2;
+					while (rp < len && line[rp] != ')') rp++;
+					if (rp < len) rp++;
+					emit_code_plain(out_line, &plain_start, i);
+					md_parsed_line_add_span(out_line, i, rp, MD_CODE_TYPE);
+					i = rp;
+					plain_start = i;
+					continue;
+				}
+			}
+			i++;
+		}
+		emit_code_plain(out_line, &plain_start, len);
+		return;
+	}
 
 	/* Leading C preprocessor directive (#include, #define, etc.) */
 	if (kind == CODE_LANG_C) {
@@ -1140,4 +1312,56 @@ void md_parse_line(const char *line, size_t len,
 	if (code_lang && lang_cap > 0) {
 		snprintf(code_lang, lang_cap, "%s", st.code_lang);
 	}
+}
+
+size_t md_smart_typography(const char *src, size_t len, char *out, size_t out_cap)
+{
+	if (!out || out_cap == 0) return 0;
+	if (!src || len == 0) {
+		out[0] = '\0';
+		return 0;
+	}
+
+	size_t o = 0;
+	size_t i = 0;
+	while (i < len && o + 1 < out_cap) {
+		const char *rep = NULL;
+		size_t rep_len = 0;
+		size_t advance = 1;
+
+		if (src[i] == '-' && i + 2 < len && src[i + 1] == '-' && src[i + 2] == '-') {
+			rep = "\xE2\x80\x94"; /* — em-dash */
+			rep_len = 3;
+			advance = 3;
+		} else if (src[i] == '-' && i + 1 < len && src[i + 1] == '-') {
+			rep = "\xE2\x80\x93"; /* – en-dash */
+			rep_len = 3;
+			advance = 2;
+		} else if (src[i] == '.' && i + 2 < len && src[i + 1] == '.' && src[i + 2] == '.') {
+			rep = "\xE2\x80\xA6"; /* … ellipsis */
+			rep_len = 3;
+			advance = 3;
+		} else if (src[i] == '"') {
+			bool opening = (i == 0 || isspace((unsigned char)src[i - 1]) ||
+					src[i - 1] == '(' || src[i - 1] == '[' || src[i - 1] == '{');
+			rep = opening ? "\xE2\x80\x9C" : "\xE2\x80\x9D"; /* “ or ” */
+			rep_len = 3;
+		} else if (src[i] == '\'') {
+			bool opening = (i == 0 || isspace((unsigned char)src[i - 1]) ||
+					src[i - 1] == '(' || src[i - 1] == '[' || src[i - 1] == '{');
+			rep = opening ? "\xE2\x80\x98" : "\xE2\x80\x99"; /* ‘ or ’ */
+			rep_len = 3;
+		}
+
+		if (rep) {
+			if (o + rep_len >= out_cap) break;
+			memcpy(out + o, rep, rep_len);
+			o += rep_len;
+			i += advance;
+		} else {
+			out[o++] = src[i++];
+		}
+	}
+	out[o] = '\0';
+	return o;
 }

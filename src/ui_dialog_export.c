@@ -17,7 +17,7 @@
 /** @brief Compute centered geometry for the Export Menu modal dialog. */
 static void calc_export_win_geom(int rows, int cols, int *win_h, int *win_w, int *win_y, int *win_x)
 {
-	int h = 17;
+	int h = 18;
 	int w = 74;
 	if (w > cols - 4) w = cols - 4;
 	if (w < 46) w = 46;
@@ -75,7 +75,8 @@ bool ui_export_menu(Editor *ed)
 		{ EXPORT_XML,   "2. XML   (.xml) ", "Structured XML / DocBook 5" },
 		{ EXPORT_EPUB,  "3. EPUB  (.epub)", "E-book (EPUB 3)" },
 		{ EXPORT_LATEX, "4. LaTeX (.tex) ", "Single-doc LaTeX source" },
-		{ EXPORT_MAN,   "5. Man   (.1)   ", "UNIX/Linux reference manual" }
+		{ EXPORT_MAN,   "5. Man   (.1)   ", "UNIX/Linux reference manual" },
+		{ EXPORT_PDF,   "6. PDF   (.pdf) ", "PDF document (via Pandoc)" }
 	};
 
 	bool exported = false;
@@ -240,8 +241,8 @@ bool ui_export_menu(Editor *ed)
 				wattroff(win, COLOR_PAIR(CP_STATUS_BAR_DIRTY) | A_BOLD | A_REVERSE);
 			} else {
 				const char *hints = has_pandoc
-					? " [Enter] Export  [1-5] Format  [Tab] Path  [L] Links  [M] Meta  [E] Engine  [Esc] Cancel "
-					: " [Enter] Export  [1-5] Format  [Tab] Path  [L] Links  [M] Meta  [Esc/^C] Cancel ";
+					? " [Enter] Export  [1-6] Format  [Tab] Path  [L] Links  [M] Meta  [E] Engine  [Esc] Cancel "
+					: " [Enter] Export  [1-6] Format  [Tab] Path  [L] Links  [M] Meta  [Esc/^C] Cancel ";
 				wattron(win, COLOR_PAIR(CP_MARKER) | A_DIM);
 				mvwaddnstr(win, win_h - 1, 2, hints, win_w - 4);
 				wattroff(win, COLOR_PAIR(CP_MARKER) | A_DIM);
@@ -363,7 +364,7 @@ bool ui_export_menu(Editor *ed)
 					: (ExportFormat)(selected_fmt - 1);
 			} else if (ch == KEY_DOWN || ch == 'j' || ch == 'J') {
 				selected_fmt = (ExportFormat)((selected_fmt + 1) % EXPORT_FORMAT_COUNT);
-			} else if (ch >= '1' && ch <= '5') {
+			} else if (ch >= '1' && ch <= '6') {
 				selected_fmt = (ExportFormat)(ch - '1');
 			} else if ((ch == 'e' || ch == 'E') && has_pandoc) {
 				engine = (engine == EXPORT_ENGINE_PANDOC) ? EXPORT_ENGINE_AUTO : EXPORT_ENGINE_PANDOC;

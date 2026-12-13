@@ -136,6 +136,30 @@ static void strbuf_xml_escape_cstr(EpubStrBuf *sb, const char *s)
 	if (s) strbuf_xml_escape(sb, s, strlen(s));
 }
 
+static void strbuf_xml_escape_smart(EpubStrBuf *sb, const char *s, size_t len)
+{
+	if (!s || len == 0) return;
+	char stack_buf[1024];
+	char *heap_buf = NULL;
+	size_t need = len * 3 + 1;
+	char *dst = stack_buf;
+	size_t dcap = sizeof(stack_buf);
+	if (need > sizeof(stack_buf)) {
+		heap_buf = (char *)malloc(need);
+		if (heap_buf) {
+			dst = heap_buf;
+			dcap = need;
+		}
+	}
+	if (dst == stack_buf || heap_buf != NULL) {
+		size_t out_len = md_smart_typography(s, len, dst, dcap);
+		strbuf_xml_escape(sb, dst, out_len);
+	} else {
+		strbuf_xml_escape(sb, s, len);
+	}
+	free(heap_buf);
+}
+
 /* =========================================================================
  * Internal EPUB Data Structures
  * ========================================================================= */
@@ -258,8 +282,14 @@ bool epub_parse_front_matter(const Buffer *buf, EpubMetadata *meta, size_t *out_
 	const char *first_line = buffer_line(buf, 0);
 	size_t first_len = buffer_line_len(buf, 0);
 
-	/* Check if line 0 is opening "---" */
+	/* Check if line 0 is opening "---" (skipping optional UTF-8 BOM) */
 	size_t start = 0;
+	if (first_len >= 3 &&
+		(unsigned char)first_line[0] == 0xEF &&
+		(unsigned char)first_line[1] == 0xBB &&
+		(unsigned char)first_line[2] == 0xBF) {
+		start = 3;
+	}
 	while (start < first_len && isspace((unsigned char)first_line[start])) start++;
 	if (first_len - start < 3 || strncmp(first_line + start, "---", 3) != 0) {
 		return false;
@@ -759,22 +789,22 @@ static void xhtml_write_spans(EpubBookContext *ctx, EpubStrBuf *sb,
 
 		switch (sp.type) {
 		case MD_BOLD_TEXT:
-			strbuf_puts(sb, "<strong>"); strbuf_xml_escape(sb, txt, tlen); strbuf_puts(sb, "</strong>");
+			strbuf_puts(sb, "<strong>"); strbuf_xml_escape_smart(sb, txt, tlen); strbuf_puts(sb, "</strong>");
 			break;
 		case MD_ITALIC_TEXT:
-			strbuf_puts(sb, "<em>"); strbuf_xml_escape(sb, txt, tlen); strbuf_puts(sb, "</em>");
+			strbuf_puts(sb, "<em>"); strbuf_xml_escape_smart(sb, txt, tlen); strbuf_puts(sb, "</em>");
 			break;
 		case MD_BOLD_ITALIC_TEXT:
-			strbuf_puts(sb, "<strong><em>"); strbuf_xml_escape(sb, txt, tlen); strbuf_puts(sb, "</em></strong>");
+			strbuf_puts(sb, "<strong><em>"); strbuf_xml_escape_smart(sb, txt, tlen); strbuf_puts(sb, "</em></strong>");
 			break;
 		case MD_STRIKE_TEXT:
-			strbuf_puts(sb, "<del>"); strbuf_xml_escape(sb, txt, tlen); strbuf_puts(sb, "</del>");
+			strbuf_puts(sb, "<del>"); strbuf_xml_escape_smart(sb, txt, tlen); strbuf_puts(sb, "</del>");
 			break;
 		case MD_INLINE_CODE_TEXT:
 			strbuf_puts(sb, "<code>"); strbuf_xml_escape(sb, txt, tlen); strbuf_puts(sb, "</code>");
 			break;
 		default:
-			strbuf_xml_escape(sb, txt, tlen);
+			strbuf_xml_escape_smart(sb, txt, tlen);
 			break;
 		}
 		s++;
@@ -1278,6 +1308,8 @@ static char *build_chapter_complete_xhtml(const EpubBookContext *ctx, size_t ch_
  * Navigation & Metadata Generators (nav.xhtml, toc.ncx, package.opf)
  * ========================================================================= */
 
+static const EpubBundledImage *find_cover_image(const EpubBookContext *ctx);
+
 static char *build_nav_xhtml(const EpubBookContext *ctx)
 {
 	EpubStrBuf sb;
@@ -1321,6 +1353,19 @@ static char *build_nav_xhtml(const EpubBookContext *ctx)
 		strbuf_puts(&sb, "</li>\n");
 	}
 
+	strbuf_puts(&sb, "    </ol>\n");
+	strbuf_puts(&sb, "  </nav>\n");
+	strbuf_puts(&sb, "  <nav epub:type=\"landmarks\" id=\"landmarks\" hidden=\"\">\n");
+	strbuf_puts(&sb, "    <h2>Landmarks</h2>\n");
+	strbuf_puts(&sb, "    <ol>\n");
+	if (find_cover_image(ctx) != NULL) {
+		strbuf_puts(&sb, "      <li><a epub:type=\"cover\" href=\"cover.xhtml\">Cover</a></li>\n");
+	}
+	strbuf_puts(&sb, "      <li><a epub:type=\"toc\" href=\"nav.xhtml#toc\">Table of Contents</a></li>\n");
+	if (ctx->chapter_count > 0) {
+		strbuf_printf(&sb, "      <li><a epub:type=\"bodymatter\" href=\"%s\">Start of Content</a></li>\n",
+			ctx->chapters[0].filename);
+	}
 	strbuf_puts(&sb, "    </ol>\n");
 	strbuf_puts(&sb, "  </nav>\n");
 	strbuf_puts(&sb, "</body>\n</html>\n");

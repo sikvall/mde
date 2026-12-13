@@ -189,22 +189,32 @@ bool buffer_load(Buffer *buf, const char *file_path)
 			line_buf[--read_bytes] = '\0';
 		}
 
-		if ((size_t)read_bytes == SIZE_MAX ||
+		/* Strip leading UTF-8 Byte Order Mark (EF BB BF) on line 0 */
+		size_t line_off = 0;
+		if (tmp_count == 0 && read_bytes >= 3 &&
+			(unsigned char)line_buf[0] == 0xEF &&
+			(unsigned char)line_buf[1] == 0xBB &&
+			(unsigned char)line_buf[2] == 0xBF) {
+			line_off = 3;
+		}
+		size_t line_len = (size_t)read_bytes - line_off;
+
+		if (line_len == SIZE_MAX ||
 			!line_array_ensure_cap(&tmp_lines, &tmp_cap, tmp_count + 1)) {
 			ok = false;
 			break;
 		}
 
 		Line *l = &tmp_lines[tmp_count];
-		l->cap = (size_t)read_bytes + 1;
+		l->cap = line_len + 1;
 		l->chars = (char *)malloc(l->cap);
 		if (!l->chars) {
 			ok = false;
 			break;
 		}
-		memcpy(l->chars, line_buf, (size_t)read_bytes);
-		l->chars[read_bytes] = '\0';
-		l->len = (size_t)read_bytes;
+		memcpy(l->chars, line_buf + line_off, line_len);
+		l->chars[line_len] = '\0';
+		l->len = line_len;
 		tmp_count++;
 	}
 

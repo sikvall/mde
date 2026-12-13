@@ -26,6 +26,7 @@ typedef enum {
 	THEME_SOLARIZED_DARK,
 	THEME_SOLARIZED_LIGHT,
 	THEME_NORD,
+	THEME_DRACULA,
 	THEME_GRUVBOX,
 	THEME_HIGH_CONTRAST,
 	THEME_COUNT
@@ -111,6 +112,18 @@ const char *theme_display_name(ThemeId id);
  * @brief Parse a theme name string (case-insensitive) into a ThemeId.
  */
 bool theme_parse_name(const char *name, ThemeId *out_id);
+
+/**
+ * @brief Load optional color overrides for a theme from ~/.config/mde/themes/<name>.conf.
+ * @return true if a custom theme file was found and applied.
+ */
+bool theme_load_custom(const char *name);
+
+/**
+ * @brief Save the active theme palette to ~/.config/mde/themes/<name>.conf.
+ * @return true on success.
+ */
+bool theme_save_custom(const char *name);
 
 /**
  * @brief Retrieve ncurses video attribute and color pair for a markdown token.

@@ -26,6 +26,7 @@ typedef enum {
 	EXPORT_EPUB,           /**< EPUB 3 e-book (.epub) */
 	EXPORT_LATEX,          /**< LaTeX document (.tex) */
 	EXPORT_MAN,            /**< UNIX/Linux manual page (.1) */
+	EXPORT_PDF,            /**< PDF document via Pandoc (.pdf) */
 	EXPORT_FORMAT_COUNT    /**< Sentinel count of export formats */
 } ExportFormat;
 
@@ -43,6 +44,17 @@ typedef enum {
  * @return true if an executable `pandoc` binary is found in PATH.
  */
 bool export_has_pandoc(void);
+
+/**
+ * @brief Set an optional custom CSS stylesheet path or URL for HTML5 export.
+ * @param css_path Path to a local CSS file (inlined) or external URL (NULL/empty clears).
+ */
+void export_set_html_css(const char *css_path);
+
+/**
+ * @brief Get the currently configured custom HTML CSS stylesheet path/URL (never NULL).
+ */
+const char *export_get_html_css(void);
 
 /**
  * @brief Get human-readable display name for an export format.
