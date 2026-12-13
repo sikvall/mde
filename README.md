@@ -35,7 +35,7 @@ For a complete interactive walkthrough, open [MANUAL.md](MANUAL.md) inside `mde`
 - Fenced code block syntax highlighting (`c`, `sh`/`bash`, `python`, `json`, `html`/`xml`), dead-link & `#anchor` validator (`Alt+V`), and 6 built-in color themes selectable in Settings (`Alt+.`).
 - Markdown authoring helpers: smart list continuation, task checkboxes (`Ctrl+T`), inline formatting (`Alt+B`, `Alt+*`, `Alt+C`, `Alt+S`), ATX heading cycling (`Alt+#`, `Alt+1`–`5`), Table of Contents generation (`Alt+N`), pipe table cell navigation (`Tab`/`Shift+Tab`), and bracket/delimiter jumping (`M-M` / `F11` / `Ctrl+]`).
 - Multi-file hypertext authoring: file picker link insertion (`F6` / `Alt+H`), following local links, `#heading` anchors, and footnotes (`F7` / `Alt+O`), navigation history (`F8` / `Alt+-`), and document outline (`F9` / `Alt+T`).
-- Built-in C11 export (`F5` / `Alt+X`) to HTML5, XML, EPUB 2/3, LaTeX, and UNIX `man(7)` pages with recursive linked-file bundling, YAML front-matter editor (`Alt+I`), and standalone `md2epub` CLI.
+- Built-in C11 export (`F5` / `Alt+X`) to HTML5 (with custom `--css` / `export_css` support), XML, EPUB 2/3 (with EPUB 3 `landmarks` nav), LaTeX, and UNIX `man(7)` pages — plus direct PDF export via optional `pandoc` (`xelatex`/`pdflatex`/`weasyprint`) — with recursive linked-file bundling, YAML front-matter editor (`Alt+I`), smart typographical punctuation, UTF-8 BOM ingestion, and standalone `md2epub` CLI.
 - Data safety: atomic saves preserving permissions, symlinks, CRLF/LF endings, and trailing blank lines; multi-level grouped undo/redo; tilde backups (`~`); throttled `#file#` autosave with crash recovery; and persistent settings (`Alt+.`) in `~/.config/mde/config`.
 - Full UTF-8 support, mouse selection and OSC 52 clipboard sync, bracketed paste, case-sensitive and POSIX ERE regex search/replace, and live document statistics (`Alt+D`).
 
@@ -104,13 +104,14 @@ mde --version
 | `-h`, `--help` | Show usage and keybindings summary |
 | `-v`, `--version` | Show version and build metadata |
 | `-w <spec>`, `--wrap <spec>`, `--wrap=<spec>` | Set wrap mode (`hard`, `soft`, `off`, or `20`–`255`) |
+| `--css <file>`, `--css=<file>` | Custom CSS file (inlined) or URL for HTML5 export |
 | `--` | End of options; treat remaining arguments as file paths |
 
 ---
 
 ## Exporting and `md2epub`
 
-Press `F5` or `Alt+X` inside `mde` to export to HTML5 (`.html`), XML (`.xml`), EPUB 2/3 (`.epub`), LaTeX (`.tex`), or UNIX man page (`.1`). Within the menu, press `L` to toggle linked-file bundling, `E` to switch between Built-in and Pandoc engines, `M` to edit document metadata (`Alt+I`), and `Tab` to edit the output path.
+Press `F5` or `Alt+X` inside `mde` to export to HTML5 (`.html`), XML (`.xml`), EPUB 2/3 (`.epub`), LaTeX (`.tex`), UNIX man page (`.1`), or PDF (`.pdf`, via optional `pandoc`). Within the menu, press `L` to toggle linked-file bundling, `E` to switch between Built-in and Pandoc engines, `M` to edit document metadata (`Alt+I`), and `Tab` to edit the output path. Custom HTML stylesheets can be passed via `--css <file>` or persisted with `export_css = <path>` in `~/.config/mde/config`.
 
 The standalone `md2epub` binary compiles single files or linked multi-chapter books (see `examples/book/main.md`) directly into OCF-compliant EPUB 2/3 archives:
 
@@ -136,7 +137,7 @@ Run `md2epub --help` or `man md2epub` for the full option list and YAML front-ma
 | `Ctrl+R` | Read / Open file dialogue |
 | `F2` / `Alt+P` | Cycle view modes (Split, In-Place, Preview) |
 | `F4` / `Alt+L` | Cycle wrap modes (Hard, Off, Soft) |
-| `F5` / `Alt+X` | Open Export Menu (HTML, XML, EPUB, LaTeX, Man) |
+| `F5` / `Alt+X` | Open Export Menu (HTML, XML, EPUB, LaTeX, Man, PDF) |
 | `Alt+I` | Edit document & EPUB metadata (YAML front matter) |
 | `Alt+.` | Open Settings & Preferences (wrap, tab size, theme, hints) |
 | `F6` / `Alt+H` | Insert relative file link `[Label](file.md)` |
@@ -158,7 +159,7 @@ Run `md2epub --help` or `man md2epub` for the full option list and YAML front-ma
 | `Ctrl+T` | Toggle task checkbox `[ ]` / `[x]` |
 | `Alt+B`, `Alt+*`, `Alt+C`, `Alt+S` | Bold, Italic, Inline Code, Strikethrough |
 | `Alt+#`, `Alt+0`–`5` | Cycle or toggle ATX heading levels |
-| `Alt+N` | Insert numbered Table of Contents (H1–H3) |
+| `Alt+N` | Insert or refresh Table of Contents (`[TOC]` / `<!-- toc -->`) |
 | `Tab` / `Shift+Tab` | Indent / unindent line or selection; jump cells inside tables |
 | `Ins` | Toggle Insert / Overwrite mode |
 | `Esc` | Clear selection mark or cancel prompt/dialog |

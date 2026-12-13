@@ -137,6 +137,10 @@ set or toggle a specific heading level directly. Press **`Alt+N`** at
 any time to generate and insert a multi-level numbered **Table of
 Contents** for `#`, `##`, and `###` headings right at the cursor
 position (with clickable `#slug` links navigable via `F7` / `Alt+O`).
+If your cursor is on a `[TOC]` placeholder line, `Alt+N` replaces it
+in-place; if your document contains `<!-- toc -->` and `<!-- /toc -->`
+delimiters, `Alt+N` refreshes the enclosed TOC block automatically
+without disturbing surrounding text.
 
 #### Example H4 Subheading
 ##### Example H5 Subheading
@@ -349,11 +353,12 @@ converters (zero external dependencies) or optional `pandoc`:
 
 | Key | Format | Highlights |
 | :---: | :--- | :--- |
-| `1` | **HTML5** (`.html`) | Clean standalone page; bundles linked `.md` files |
+| `1` | **HTML5** (`.html`) | Clean standalone page; custom `--css` / `export_css`; bundles linked `.md` files |
 | `2` | **XML** (`.xml`) | Structured DocBook 5 XML with linked sections |
-| `3` | **EPUB** (`.epub`) | Native OCF EPUB 2/3 via `libzip`, TOC, images, `cover.xhtml` |
+| `3` | **EPUB** (`.epub`) | Native OCF EPUB 2/3 via `libzip`, TOC, `landmarks`, images, `cover.xhtml` |
 | `4` | **LaTeX** (`.tex`) | Unified LaTeX document combining linked chapters |
 | `5` | **Man** (`.1`–`.9`) | UNIX/Linux `man(7)` roff with `tbl` tables (`man -l out.1`) |
+| `6` | **PDF** (`.pdf`) | Direct PDF export via optional `pandoc` (`xelatex`, `pdflatex`, `weasyprint`) |
 
 Inside the Export Menu: press **`L`** to toggle recursive linked-file
 bundling, **`E`** to switch between Built-in and Pandoc engines,
@@ -374,12 +379,15 @@ md2epub -2 --cover cover.jpg examples/book/main.md -o book.epub
 
 Press **`Alt+.`** to open the **Settings & Preferences** modal:
 
-- **Wrap Mode**: `Hard` (default), `Off`, or `Soft`
+- **Wrap Mode**: `Soft` (default), `Hard`, or `Off`
 - **Wrap Column**: `0` (off) or `20`–`255` (default `68`)
 - **Tab / Indent Size**: `1`–`8` spaces (default `2`)
 - **Tilde Backup (`~`)**: Enable or disable single-session `filename~`
   backups on first save
-- **Shortcut Hint Rows**: Visible or Hidden
+- **Shortcut Hint Rows**: `Full` (5 rows), `Compact` (2 rows), or `Hidden`
+- **Color Theme**: 7 built-in themes (`Default`, `Solarized Dark`,
+  `Solarized Light`, `Nord`, `Dracula`, `Gruvbox Dark`, `High Contrast`),
+  plus optional custom overrides under `~/.config/mde/themes/<name>.conf`
 - **Search Defaults**: Case-Sensitive and POSIX ERE Regex toggles
 
 Press **`Enter`** or **`Ctrl+S`** to apply and save your settings to
@@ -388,11 +396,15 @@ Press **`Enter`** or **`Ctrl+S`** to apply and save your settings to
 
 ```ini
 # ~/.config/mde/config
-wrap_mode=hard
+wrap_mode=soft
 wrap_col=68
 tab_size=2
 make_backup=true
 view_mode=0
+hint_bar_mode=full
+theme=default
+export_css=
+```
 show_keybindings=true
 ```
 
@@ -417,7 +429,7 @@ Discard**, or **(n) Ignore** it.
 | `Ctrl+O` | Write Out (Save As file browser with overwrite check) |
 | `Ctrl+R` | Read / Open file browser (checks for autosave recovery) |
 | `Ctrl+X` | Exit editor (prompts to save unsaved changes) |
-| `F5` / `Alt+X` | Open Export Menu (HTML, XML, EPUB, LaTeX, Man) |
+| `F5` / `Alt+X` | Open Export Menu (HTML, XML, EPUB, LaTeX, Man, PDF) |
 | `Alt+I` | Open Document & EPUB Metadata editor |
 | `Alt+.` | Open Settings & Preferences modal |
 | `Alt+D` | Open Document & Selection Statistics modal |
@@ -447,7 +459,7 @@ Discard**, or **(n) Ignore** it.
 | `Alt+C` / ``Alt+` `` | Inline code markers (`` ` ``) or wrap selection |
 | `Alt+S` / `Alt+~` | Strikethrough markers (`~~`) or wrap selection |
 | `Alt+#` / `Alt+0` / `Alt+1`–`5` | Cycle heading (`H1`–`H6`) or toggle `H1`–`H5` |
-| `Alt+N` | Insert multi-level numbered TOC (`#`, `##`, `###`) at cursor |
+| `Alt+N` | Insert or refresh numbered TOC (`[TOC]` / `<!-- toc -->`) |
 | `Enter` | Smart list, task, and indent continuation |
 | `Tab` / `Alt+}` | Indent line/selection; next cell inside pipe tables |
 | `Shift+Tab` / `Alt+{` | Unindent line/selection; prev cell inside pipe tables |

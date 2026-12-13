@@ -30,6 +30,11 @@ Set the line wrapping mode or column limit at startup.
 \fB0\fR) to disable wrapping, or an integer between \fB20\fR and \fB255\fR for hard wrapping.
 Defaults to \fBsoft\fR (unless overridden by \fI~/.config/mde/config\fR).
 .TP
+.BR \-\-css " " \fIFILE\fR ", " \-\-css=\fIFILE\fR
+Specify a custom CSS stylesheet file (inlined into standalone HTML5 output) or
+external URL (\fIhttp://\fR or \fIhttps://\fR) for HTML export. Overrides
+\fBexport_css\fR in \fI~/.config/mde/config\fR.
+.TP
 .B \-\-
 End of command-line options; treat subsequent arguments as file paths (allowing filenames beginning with \fB\-\fR).
 .SH VIEW MODES
@@ -103,13 +108,19 @@ Read / Open interactive file dialogue to browse directories and open a file.
 .BR F5 " or " Alt+X
 Open the interactive Export Menu to export the current Markdown document to
 \fBHTML\fR (\fI.html\fR), \fBXML\fR (\fI.xml\fR), \fBEPUB\fR (\fI.epub\fR),
-\fBLaTeX\fR (\fI.tex\fR), or \fBMan\fR (\fI.1\fR UNIX/Linux manual page).
+\fBLaTeX\fR (\fI.tex\fR), \fBMan\fR (\fI.1\fR UNIX/Linux manual page), or
+\fBPDF\fR (\fI.pdf\fR via optional \fBpandoc\fR(1) using \fBxelatex\fR,
+\fBpdflatex\fR, or \fBweasyprint\fR).
 Press \fBM\fR within the menu to view and update
 document metadata. Recursively discovers and includes all locally linked
 Markdown files (toggleable with \fBL\fR), rewriting internal links into working
 hypertext references; for \fBLaTeX\fR and \fBMan\fR, all linked sources are
 combined into one unified output document. Built-in native C11 converters are
-used for all formats, with \fBpandoc\fR(1) available as an optional alternative.
+used for HTML, XML, EPUB, LaTeX, and Man, with \fBpandoc\fR(1) available as an
+optional alternative (and used for PDF). HTML export honors custom CSS via
+\fB\-\-css\fR or \fBexport_css\fR in configuration, and HTML/EPUB exports render
+smart typographical punctuation (\fB\(lq\(rq\fR, \fB\(oq\(cq\fR, en/em-dashes,
+and ellipses) in prose while leaving code spans verbatim.
 .TP
 .BR Alt+I
 Open the Document Metadata modal dialogue to view and edit common book metadata
@@ -245,8 +256,11 @@ or set/toggle heading levels H1 through H5 directly (\fBAlt+1\fR\-\fBAlt+5\fR).
 Generate and insert a multi-level numbered Markdown Table of Contents for
 \fB#\fR, \fB##\fR, and \fB###\fR headings at the current cursor position
 (skipping YAML front matter, fenced code blocks, and any existing
-"Table of Contents" heading). Each entry is a clickable \fB#slug\fR link
-navigable with \fBF7\fR / \fBAlt+O\fR.
+"Table of Contents" heading). If the cursor is on a \fB[TOC]\fR placeholder
+line, that line is replaced in-place; if the document contains
+\fB<!-- toc -->\fR and \fB<!-- /toc -->\fR markers, the enclosed TOC block is
+refreshed in-place without disturbing surrounding content. Each entry is a
+clickable \fB#slug\fR link navigable with \fBF7\fR / \fBAlt+O\fR.
 .TP
 .BR Ctrl+A " / " Home " and " Ctrl+E " / " End
 Jump to beginning or end of current line.
@@ -314,8 +328,11 @@ document's YAML front matter at the top of the buffer.
 .SS Chapter Splitting & Navigation
 Input documents are automatically split into distinct chapters at each top-level
 H1 heading (\fB#\fR) and at linked file boundaries. A multi-level table of contents
-is automatically generated for both EPUB 3 (\fIEPUB/nav.xhtml\fR) and EPUB 2
-(\fIEPUB/toc.ncx\fR).
+and EPUB 3 semantic landmark navigation (\fB<nav epub:type="landmarks">\fR for
+cover, table of contents, and start of body content) are automatically generated
+for EPUB 3 (\fIEPUB/nav.xhtml\fR) alongside EPUB 2 (\fIEPUB/toc.ncx\fR). Leading
+UTF-8 Byte Order Marks (\fB0xEF 0xBB 0xBF\fR) are stripped automatically on load
+so YAML front matter and headings from Windows editors parse reliably.
 .SS Asset Bundling, Cover Page & OCF Standards
 Referenced local images (\fI![alt](images/pic.png)\fR) are automatically copied and
 bundled into the archive's \fIEPUB/images/\fR directory with matching MIME types
@@ -378,6 +395,12 @@ Preview any exported manual directly in the terminal with:
 .SH CONFIGURATION, BACKUPS & RECOVERY
 User preferences are stored in \fI~/.config/mde/config\fR (or \fI$XDG_CONFIG_HOME/mde/config\fR,
 falling back to \fI~/.mde/config\fR) and can be edited interactively via \fBAlt+.\fR.
+Supported keys include \fBwrap_mode\fR, \fBwrap_col\fR, \fBtab_size\fR,
+\fBmake_backup\fR, \fBview_mode\fR, \fBhint_bar_mode\fR, \fBtheme\fR
+(\fBdefault\fR, \fBsolarized-dark\fR, \fBsolarized-light\fR, \fBnord\fR,
+\fBdracula\fR, \fBgruvbox\fR, \fBhigh-contrast\fR), and \fBexport_css\fR.
+Custom user color overrides can also be placed in
+\fI~/.config/mde/themes/<name>.conf\fR.
 When \fBmake_backup\fR is enabled (default), \fBmde\fR creates a single-session
 Emacs-style backup (\fIfilename~\fR) before the first overwrite. Unsaved edits are
 autosaved to \fI#filename#\fR every 15 seconds; reopening a file with a newer

@@ -30,7 +30,7 @@ static const HelpEntry s_editor_help[] = {
 	{ HELP_LINE_ITEM, "Ctrl+S", "Save current document to disk" },
 	{ HELP_LINE_ITEM, "Ctrl+O", "Write Out (Save As file dialogue)" },
 	{ HELP_LINE_ITEM, "Ctrl+R", "Read / Open file dialogue to browse & open" },
-	{ HELP_LINE_ITEM, "F5 / Alt+X", "Open Export Menu (HTML, XML, EPUB, LaTeX, Man)" },
+	{ HELP_LINE_ITEM, "F5 / Alt+X", "Open Export Menu (HTML, XML, EPUB, LaTeX, Man, PDF)" },
 	{ HELP_LINE_ITEM, "Ctrl+X", "Exit editor (prompts if unsaved changes)" },
 	{ HELP_LINE_ITEM, "Alt+D", "Document & selection statistics popover" },
 	{ HELP_LINE_ITEM, "Ctrl+G / F1", "Open / close this Help & Reference overlay" },
@@ -41,7 +41,7 @@ static const HelpEntry s_editor_help[] = {
 	{ HELP_LINE_ITEM, "F8 / Alt+-", "Navigate back in link & footnote history" },
 	{ HELP_LINE_ITEM, "Alt+I", "Document Metadata editor (Title, Author, Cover, etc.)" },
 	{ HELP_LINE_ITEM, "Alt+.", "Settings & Preferences (wrap, tab, theme, hints)" },
-	{ HELP_LINE_ITEM, "F5 / Alt+X", "Export (HTML/XML/EPUB/LaTeX/Man + linked .md files)" },
+	{ HELP_LINE_ITEM, "F5 / Alt+X", "Export (HTML/XML/EPUB/LaTeX/Man/PDF + linked .md)" },
 	{ HELP_LINE_BLANK, NULL, NULL },
 	{ HELP_LINE_SECTION, "VIEW MODES & DISPLAY", NULL },
 	{ HELP_LINE_ITEM, "F2 / Alt+P", "Cycle view: Split -> In-Place -> Preview" },
@@ -68,7 +68,7 @@ static const HelpEntry s_editor_help[] = {
 	{ HELP_LINE_ITEM, "Alt+C / Alt+`", "Insert Inline Code markers (`) or wrap selection" },
 	{ HELP_LINE_ITEM, "Alt+S / Alt+~", "Insert Strikethrough markers (~~) or wrap selection" },
 	{ HELP_LINE_ITEM, "Alt+# / Alt+0-5", "Cycle or toggle ATX heading level (H1-H6)" },
-	{ HELP_LINE_ITEM, "Alt+N", "Insert numbered Table of Contents (H1-H3) at cursor" },
+	{ HELP_LINE_ITEM, "Alt+N", "Insert/refresh TOC (replaces [TOC] & <!-- toc -->)" },
 	{ HELP_LINE_ITEM, "Enter", "Smart Enter: auto-continues lists, tasks & indents" },
 	{ HELP_LINE_ITEM, "Tab / Alt+}", "Indent line/selection (or next cell inside tables)" },
 	{ HELP_LINE_ITEM, "Shift+Tab / Alt+{", "Unindent line/selection (or prev cell inside tables)" },
@@ -130,7 +130,7 @@ static const HelpEntry s_markdown_help[] = {
 	{ HELP_LINE_NOTE, "Live Preview", "Press F2 or Alt+P to toggle live rendered preview" },
 	{ HELP_LINE_NOTE, "Smart Lists", "Enter on empty list item automatically exits list" },
 	{ HELP_LINE_NOTE, "Hypertext Links", "Link local .md files (F6/Alt+H) & follow (F7/Alt+O)" },
-	{ HELP_LINE_NOTE, "Multi-File Export", "Export (F5): HTML/XML/EPUB/LaTeX/Man (+linked .md)" }
+	{ HELP_LINE_NOTE, "Multi-File Export", "Export (F5): HTML/XML/EPUB/LaTeX/Man/PDF (+linked)" }
 };
 
 static const HelpEntry s_user_guide[] = {
@@ -143,7 +143,7 @@ static const HelpEntry s_user_guide[] = {
 	{ HELP_LINE_SECTION, "2. WRITING & FORMATTING MARKDOWN", NULL },
 	{ HELP_LINE_TEXT, "Type normally; Enter auto-continues lists, numbered items, and tasks. Press Enter on an empty bullet to exit the list cleanly.", NULL },
 	{ HELP_LINE_TEXT, "Toggle task checkboxes (- [ ] <-> - [x]) on any line with Ctrl+T.", NULL },
-	{ HELP_LINE_TEXT, "Format text or selections: Alt+B bold, Alt+* italic, Alt+C inline code, Alt+S strikethrough. Cycle headings with Alt+# or toggle H1-H5 via Alt+1-5. Press Alt+N to insert a numbered Table of Contents (H1-H3) at the cursor.", NULL },
+	{ HELP_LINE_TEXT, "Format text or selections: Alt+B bold, Alt+* italic, Alt+C inline code, Alt+S strikethrough. Cycle headings with Alt+# or toggle H1-H5 via Alt+1-5. Press Alt+N to insert a numbered Table of Contents (H1-H3), replace a [TOC] line, or refresh <!-- toc -->...<!-- /toc --> blocks in-place.", NULL },
 	{ HELP_LINE_TEXT, "Select text with Alt+A (or Ctrl+Space), then press Tab / Shift+Tab to indent or unindent all selected lines.", NULL },
 	{ HELP_LINE_BLANK, NULL, NULL },
 	{ HELP_LINE_SECTION, "3. LINE WRAPPING & SMART REFLOW (M-q)", NULL },
@@ -169,7 +169,7 @@ static const HelpEntry s_user_guide[] = {
 	{ HELP_LINE_BLANK, NULL, NULL },
 	{ HELP_LINE_SECTION, "7. METADATA & EXPORTING", NULL },
 	{ HELP_LINE_TEXT, "Press Alt+I to edit Title, Author, Cover image, CSS, and YAML front matter.", NULL },
-	{ HELP_LINE_TEXT, "Press F5 (Alt+X) to export to HTML, XML, EPUB 2/3, LaTeX, or Man (.1).", NULL },
+	{ HELP_LINE_TEXT, "Press F5 (Alt+X) to export to HTML, XML, EPUB 2/3, LaTeX, Man (.1), or PDF (via Pandoc). Pass --css <file> or set export_css in config for custom HTML stylesheets.", NULL },
 	{ HELP_LINE_TEXT, "In the Export Menu, press L to bundle linked .md files and E to switch between built-in C11 exporters and Pandoc. Use 'md2epub' from the CLI.", NULL },
 	{ HELP_LINE_BLANK, NULL, NULL },
 	{ HELP_LINE_SECTION, "8. SETTINGS, BACKUPS & RECOVERY", NULL },

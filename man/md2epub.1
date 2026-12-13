@@ -30,6 +30,7 @@ Generate an EPUB 2.0.1 e-book with \fItoc.ncx\fR navigation map for older e-read
 .TP
 .BR \-3 ", " \-\-epub3
 Generate a modern EPUB 3.2 e-book with semantic \fInav.xhtml\fR navigation document
+including \fB<nav epub:type="toc">\fR and \fB<nav epub:type="landmarks">\fR
 (and backward-compatible NCX spine). This is the default.
 .TP
 .BR \-t " " \fISTRING\fR ", " \-\-title " " \fISTRING\fR
@@ -79,7 +80,8 @@ Print version and build information, then exit.
 Print usage instructions and options summary, then exit.
 .SH YAML FRONT MATTER
 \fBmd2epub\fR automatically detects and parses YAML front matter delimited by
-\fB---\fR at the beginning of the Markdown file. Supported keys include:
+\fB---\fR at the beginning of the Markdown file (automatically stripping any
+leading UTF-8 Byte Order Mark). Supported keys include:
 .RS
 .TP
 .B title

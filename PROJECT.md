@@ -29,7 +29,8 @@
 ```bash
 ./configure          # Detect C11 compiler, ncursesw, libzip, and generate Makefile
 make                 # Build binaries -> bin/mde, bin/md2epub (objects in obj/ with .d deps)
-make check           # Build & run C11 unit test suite -> bin/test_runner (884 assertions)
+make check           # Build & run C11 unit test suite -> bin/test_runner (958 assertions)
+make fuzz            # Build & run automated lexer/UTF-8 fuzz harness -> bin/fuzz_runner
 python3 tests/test_cli_pty.py  # Run non-interactive CLI, EPUB, and PTY smoke tests
 make sanitize        # Build and test with AddressSanitizer & UBSan
 ./scripts/verify_no_pandoc.sh  # Verify all exports succeed without Pandoc on PATH
@@ -44,6 +45,7 @@ make dist            # Create distributable source tarball -> mde-<version>.tar.
 ./bin/mde -w soft notes.md    # Responsive visual soft wrapping
 ./bin/mde -w 100 notes.md     # Custom 100-column hard line wrap
 ./bin/mde --wrap=off notes.md # Disable line wrapping (horizontal scrolling)
+./bin/mde --css style.css doc.md # Custom CSS stylesheet for HTML5 export
 ./bin/mde -- -literal.md      # End of options; open filename starting with '-'
 ./bin/mde -h | -v             # Usage / version metadata
 ```
@@ -96,7 +98,8 @@ mde/
 │   ├── ui_dialog_*.c         # Modals: file, help, export, metadata, outline, settings, stats
 │   └── main.c                # Event loop, CLI parsing, signal handling, key & mouse dispatch
 └── tests/
-    ├── test_runner.c         # C11 unit test suite (884 assertions)
+    ├── test_runner.c         # C11 unit test suite (958 assertions)
+    ├── fuzz_runner.c         # Automated Markdown lexer & UTF-8 fuzz harness (make fuzz)
     └── test_cli_pty.py       # Non-interactive CLI, EPUB, and PTY smoke test suite
 ```
 
