@@ -84,3 +84,5 @@ Items are sorted strictly by **importance of implementation**:
 ### 10. Automated Fuzz Testing Harness (`make fuzz`)
 - **Locations**: `Makefile.in`, `tests/`.
 - **Goal**: Add a lightweight fuzz test target feeding randomized and degenerate byte sequences into `md_parse_line_state()` and `utf8_*` helpers to guarantee crash immunity against pathological input.
+
+
