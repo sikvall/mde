@@ -404,7 +404,14 @@ Custom user color overrides can also be placed in
 When \fBmake_backup\fR is enabled (default), \fBmde\fR creates a single-session
 Emacs-style backup (\fIfilename~\fR) before the first overwrite. Unsaved edits are
 autosaved to \fI#filename#\fR every 15 seconds; reopening a file with a newer
-autosave prompts to recover, discard, or ignore it. Terminal bracketed paste mode
+autosave prompts to recover, discard, or ignore it.
+\fBmde\fR also watches the currently open file for external modifications in the
+background: when the buffer is unmodified, it silently reloads from disk while
+preserving cursor position (tracking the active line across insertions or
+deletions above it) and viewport scroll; when the buffer has unsaved edits, it
+prompts to either reload from disk (\fBr\fR/\fBy\fR) or keep the modified buffer
+(\fBk\fR/\fBn\fR/\fBEsc\fR).
+Terminal bracketed paste mode
 inserts multi-line pastes as a single atomic undoable operation.
 .SH EXAMPLES
 .TP

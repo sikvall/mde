@@ -4794,6 +4794,159 @@ static void test_plan_p1_p2_p3(void)
 	}
 }
 
+static void write_test_file(const char *path, const char *content)
+{
+	FILE *f = fopen(path, "wb");
+	if (f) {
+		fwrite(content, 1, strlen(content), f);
+		fclose(f);
+	}
+}
+
+static void test_background_reload_and_cursor_preservation(void)
+{
+	printf("--- Testing Background File Change Detection & Silent Reload ---\n");
+
+	char tmpdir[] = "/tmp/mde_reload_test_XXXXXX";
+	TEST_ASSERT(mkdtemp(tmpdir) != NULL, "Created temp directory for reload tests");
+
+	char fpath[512];
+	snprintf(fpath, sizeof(fpath), "%s/doc.md", tmpdir);
+
+	write_test_file(fpath,
+		"# Title\n"
+		"Line one\n"
+		"Target line with Ångström text\n"
+		"Line three\n"
+		"Line four\n");
+
+	Editor ed;
+	editor_init(&ed, fpath);
+	ed.view_mode = VIEW_SPLIT;
+	ed.screen_rows = 24;
+	ed.screen_cols = 80;
+	ed.editor_width = 40;
+	ed.preview_width = 39;
+	ed.view_rows = 18;
+
+	TEST_ASSERT(!buffer_file_changed_on_disk(&ed.buffer),
+		    "Freshly opened file reports no external change");
+
+	/* Position cursor on row 2 ("Target line with Ångström text"), col 10 */
+	ed.cursor_row = 2;
+	ed.cursor_col = 10;
+	editor_sync_target_col(&ed);
+	editor_set_status(&ed, "Keep this status");
+
+	/* 1. External edit below cursor: silent reload keeps exact row/col and status */
+	write_test_file(fpath,
+		"# Title\n"
+		"Line one\n"
+		"Target line with Ångström text\n"
+		"Line three\n"
+		"Line four MODIFIED\n"
+		"Line five ADDED\n");
+	TEST_ASSERT(buffer_file_changed_on_disk(&ed.buffer),
+		    "External write is detected by buffer_file_changed_on_disk");
+
+	bool reloaded = editor_reload(&ed, true);
+	TEST_ASSERT(reloaded, "Silent reload succeeds after edit below cursor");
+	TEST_ASSERT(!buffer_file_changed_on_disk(&ed.buffer),
+		    "No external change reported right after reload");
+	TEST_ASSERT(ed.cursor_row == 2 && ed.cursor_col == 10,
+		    "Cursor stays at exact (2, 10) when edit is below cursor");
+	TEST_ASSERT(ed.view_mode == VIEW_SPLIT,
+		    "Silent reload preserves active view mode");
+	TEST_ASSERT(strcmp(ed.status_msg, "Keep this status") == 0,
+		    "Silent reload does not clobber status message");
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 5), "Line five ADDED") == 0,
+		    "Reloaded buffer contains newly added external line");
+
+	/* 2. Lines inserted ABOVE cursor: cursor follows the same line downward */
+	write_test_file(fpath,
+		"# Title\n"
+		"Inserted A\n"
+		"Inserted B\n"
+		"Inserted C\n"
+		"Line one\n"
+		"Target line with Ångström text\n"
+		"Line three\n"
+		"Line four MODIFIED\n");
+	TEST_ASSERT(buffer_file_changed_on_disk(&ed.buffer),
+		    "External insertion above cursor is detected");
+	TEST_ASSERT(editor_reload(&ed, true), "Silent reload succeeds after insertion above");
+	TEST_ASSERT(ed.cursor_row == 5 && ed.cursor_col == 10,
+		    "Cursor tracks target line from row 2 to row 5 preserving col 10");
+
+	/* 3. Lines deleted ABOVE cursor: cursor follows the same line upward */
+	write_test_file(fpath,
+		"Line one\n"
+		"Target line with Ångström text\n"
+		"Line three\n");
+	TEST_ASSERT(editor_reload(&ed, true), "Silent reload succeeds after deletion above");
+	TEST_ASSERT(ed.cursor_row == 1 && ed.cursor_col == 10,
+		    "Cursor tracks target line from row 5 to row 1 preserving col 10");
+
+	/* 4. Current line edited in place (shorter, UTF-8): stays on row 1, clamps cleanly */
+	ed.cursor_col = 22; /* past end of shortened line */
+	editor_sync_target_col(&ed);
+	write_test_file(fpath,
+		"Line one\n"
+		"Short \xC3\xA5\xC3\xA4\xC3\xB6\n" /* "Short åäö" (12 bytes) */
+		"Line three\n");
+	TEST_ASSERT(editor_reload(&ed, true), "Silent reload succeeds after in-place line edit");
+	TEST_ASSERT(ed.cursor_row == 1,
+		    "Cursor stays on row 1 when current line is edited in place");
+	TEST_ASSERT(ed.cursor_col == buffer_line_len(&ed.buffer, 1),
+		    "Cursor column clamps cleanly to end of shortened UTF-8 line");
+
+	/* 5. File shrinks past cursor row: clamps to last valid line */
+	ed.cursor_row = 2;
+	ed.cursor_col = 5;
+	write_test_file(fpath, "Only one line\n");
+	TEST_ASSERT(editor_reload(&ed, true), "Silent reload succeeds when file shrinks");
+	TEST_ASSERT(ed.cursor_row == 0 && ed.cursor_col == 5,
+		    "Cursor clamps to last line (row 0) and preserves col 5");
+
+	/* 6. Saving from editor does NOT trigger false external change */
+	editor_insert_char(&ed, "!", 1);
+	TEST_ASSERT(editor_has_unsaved_changes(&ed), "Buffer becomes dirty after edit");
+	TEST_ASSERT(editor_save(&ed, NULL), "editor_save succeeds");
+	TEST_ASSERT(!buffer_file_changed_on_disk(&ed.buffer),
+		    "editor_save updates disk stat so no false change is reported");
+
+	/* 7. Dirty buffer + Keep buffer (refresh disk stat) + interactive reload */
+	editor_insert_char(&ed, "X", 1);
+	TEST_ASSERT(editor_has_unsaved_changes(&ed), "Buffer is dirty");
+	write_test_file(fpath, "External version 1\n");
+	TEST_ASSERT(buffer_file_changed_on_disk(&ed.buffer),
+		    "External change detected while buffer is dirty");
+	buffer_refresh_disk_stat(&ed.buffer);
+	TEST_ASSERT(!buffer_file_changed_on_disk(&ed.buffer),
+		    "Keep buffer (buffer_refresh_disk_stat) suppresses repeat prompt");
+	TEST_ASSERT(editor_has_unsaved_changes(&ed),
+		    "Keeping buffer preserves dirty flag");
+
+	write_test_file(fpath, "External version 2\n");
+	TEST_ASSERT(buffer_file_changed_on_disk(&ed.buffer),
+		    "Subsequent external change triggers detection again");
+	TEST_ASSERT(editor_reload(&ed, false),
+		    "Interactive reload on dirty buffer succeeds");
+	TEST_ASSERT(!editor_has_unsaved_changes(&ed),
+		    "Interactive reload clears dirty flag");
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 0), "External version 2") == 0,
+		    "Interactive reload loads newest disk content");
+	TEST_ASSERT(strstr(ed.status_msg, "Reloaded") != NULL,
+		    "Non-silent reload sets Reloaded status message");
+
+	editor_free(&ed);
+	unlink(fpath);
+	char tilde_path[520];
+	snprintf(tilde_path, sizeof(tilde_path), "%s~", fpath);
+	unlink(tilde_path);
+	rmdir(tmpdir);
+}
+
 int main(void)
 {
 	setlocale(LC_ALL, "");
@@ -4841,6 +4994,7 @@ int main(void)
 	test_scroll_to_bottom_all_modes();
 	test_ux_themes_syntax_and_links();
 	test_plan_p1_p2_p3();
+	test_background_reload_and_cursor_preservation();
 
 	printf("==========================================\n");
 	printf("Test Results: %d / %d tests passed (%.1f%%)\n",

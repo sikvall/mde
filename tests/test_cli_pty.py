@@ -153,9 +153,96 @@ def test_pty_smoke():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def test_pty_background_reload():
+    print("--- Testing PTY Background Silent Reload & Dirty Prompt ---")
+    tmpdir = tempfile.mkdtemp(prefix="mde_pty_reload_")
+    try:
+        sample = os.path.join(tmpdir, "watch.md")
+        with open(sample, "w", encoding="utf-8") as f:
+            f.write("# Heading\n\nOriginal line one\nOriginal line two\n")
+
+        env = os.environ.copy()
+        env["TERM"] = "xterm-256color"
+        env["XDG_CONFIG_HOME"] = tmpdir
+
+        master, slave = pty.openpty()
+        set_pty_size(slave, 24, 140)
+
+        proc = subprocess.Popen(
+            [MDE, sample],
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            env=env,
+            close_fds=True,
+        )
+        os.close(slave)
+
+        try:
+            drain_pty(master, 0.3)
+
+            # Switch from Preview mode to Split edit mode with Alt+P
+            os.write(master, b"\x1bp")
+            drain_pty(master, 0.2)
+
+            # 1. Clean buffer: modify file in background -> silent reload
+            with open(sample, "w", encoding="utf-8") as f:
+                f.write("# Heading\n\nSILENT_RELOAD_TOKEN\nOriginal line two\n")
+            out = drain_pty(master, 0.6)
+            check(b"SILENT_RELOAD_TOKEN" in out,
+                  "Clean buffer silently reloads background file changes")
+
+            # 2. Make buffer dirty by typing a character
+            os.write(master, b"Z")
+            drain_pty(master, 0.2)
+
+            # Modify file in background while buffer is dirty -> expect prompt
+            with open(sample, "w", encoding="utf-8") as f:
+                f.write("# Heading\n\nDISK_CHANGE_ONE\n")
+            out = drain_pty(master, 0.6)
+            check(b"changed on disk" in out,
+                  "Dirty buffer prompts user when file changes in background")
+
+            # Keep buffer ('k')
+            os.write(master, b"k")
+            out = drain_pty(master, 0.3)
+            check(b"Kept" in out and b"DISK_CHANGE_ONE" not in out,
+                  "Choosing Keep ('k') keeps modified buffer and does not load disk change")
+
+            # Modify file again -> prompt appears again
+            with open(sample, "w", encoding="utf-8") as f:
+                f.write("# Heading\n\nDISK_CHANGE_TWO\n")
+            out = drain_pty(master, 0.6)
+            check(b"changed on disk" in out,
+                  "Subsequent background change prompts again on dirty buffer")
+
+            # Reload from disk ('r') -> reloads and clears dirty flag
+            os.write(master, b"r")
+            out = drain_pty(master, 0.4)
+            check(b"DISK_CHANGE_TWO" in out,
+                  "Choosing Reload ('r') reloads latest file content from disk")
+
+            # Clean exit via Ctrl+X (no unsaved-changes prompt because reload cleared dirty)
+            os.write(master, b"\x18")
+            try:
+                rc = proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                rc = -1
+            check(rc == 0, f"mde exited cleanly via Ctrl+X after dirty reload (rc={rc})")
+        finally:
+            os.close(master)
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def main():
     test_cli()
     test_pty_smoke()
+    test_pty_background_reload()
     print(f"CLI/PTY Smoke Results: {passed} / {passed + failed} passed")
     return 0 if failed == 0 else 1
 

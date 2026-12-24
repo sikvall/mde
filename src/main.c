@@ -573,6 +573,37 @@ static void check_autosave_recovery(const char *path)
 	}
 }
 
+/**
+ * @brief Check whether the currently open file changed on disk in the background.
+ *
+ * If the buffer has no unsaved edits, silently reloads from disk while trying
+ * to preserve cursor and viewport position. If the buffer is modified, prompts
+ * the user to either reload from disk or keep the modified buffer.
+ *
+ * @return true if the buffer was reloaded or the user was prompted (screen needs redraw).
+ */
+static bool check_external_file_change(void)
+{
+	if (!buffer_file_changed_on_disk(&g_editor.buffer)) {
+		return false;
+	}
+
+	if (!editor_has_unsaved_changes(&g_editor)) {
+		return editor_reload(&g_editor, true);
+	}
+
+	if (ui_confirm_reload(&g_editor)) {
+		editor_reload(&g_editor, false);
+	} else {
+		buffer_refresh_disk_stat(&g_editor.buffer);
+		const char *path = g_editor.buffer.file_path;
+		const char *slash = path ? strrchr(path, '/') : NULL;
+		const char *base = (slash && slash[1]) ? (slash + 1) : (path ? path : "[No Name]");
+		editor_set_status(&g_editor, "Kept modified buffer (%s)", base);
+	}
+	return true;
+}
+
 static void handle_meta_key(char *search_buf, size_t search_cap, bool *last_search_forward)
 {
 	nodelay(stdscr, TRUE);
@@ -818,6 +849,8 @@ static void handle_key_event(int ch, char *search_buf, size_t search_cap,
 			if (ui_file_dialog(&g_editor, FILE_DIALOG_SAVE_AS, save_path, sizeof(save_path))) {
 				editor_save(&g_editor, save_path);
 			}
+		} else if (buffer_file_changed_on_disk(&g_editor.buffer) && ui_confirm_reload(&g_editor)) {
+			editor_reload(&g_editor, false);
 		} else {
 			editor_save(&g_editor, NULL);
 		}
@@ -1099,13 +1132,32 @@ int main(int argc, char *argv[])
 
 	char search_buf[128] = {0};
 	bool last_search_forward = true;
+	bool needs_redraw = true;
+	bool status_was_shown = false;
+	uint64_t last_file_check_ms = editor_get_time_ms();
 
 	while (!g_editor.quit_requested && !g_signal_exit) {
-		ui_draw(&g_editor);
+		if (needs_redraw) {
+			ui_draw(&g_editor);
+			needs_redraw = false;
+			status_was_shown = (g_editor.status_msg[0] != '\0' &&
+					    time(NULL) - g_editor.status_time < 5);
+		}
 
+		timeout(MDE_FILE_WATCH_INTERVAL_MS);
 		int ch = getch();
+		timeout(-1);
 		if (g_signal_exit) break;
-		if (ch == ERR) continue;
+		if (ch == ERR) {
+			last_file_check_ms = editor_get_time_ms();
+			if (check_external_file_change()) {
+				needs_redraw = true;
+			} else if (status_was_shown &&
+				   time(NULL) - g_editor.status_time >= 5) {
+				needs_redraw = true;
+			}
+			continue;
+		}
 
 		editor_touch_key(&g_editor);
 
@@ -1119,6 +1171,14 @@ int main(int argc, char *argv[])
 		} else {
 			handle_key_event(ch, search_buf, sizeof(search_buf), &last_search_forward);
 		}
+
+		uint64_t now_ms = editor_get_time_ms();
+		if (now_ms >= last_file_check_ms &&
+		    now_ms - last_file_check_ms >= MDE_FILE_WATCH_INTERVAL_MS) {
+			last_file_check_ms = now_ms;
+			check_external_file_change();
+		}
+		needs_redraw = true;
 	}
 
 	if (g_signal_exit) {

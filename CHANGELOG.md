@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+- Added background file-change detection (`MDE_FILE_WATCH_INTERVAL_MS` = 250 ms) using nanosecond `mtime`, size, inode, and device tracking (`buffer_file_changed_on_disk()` / `buffer_refresh_disk_stat()`).
+- Added silent reload (`editor_reload()`) when the open file changes externally while the buffer is clean, preserving active view mode, scroll offsets, and cursor position (tracking the cursor line even when lines are inserted or deleted above it, and clamping safely to UTF-8 boundaries).
+- Added an interactive conflict prompt (`ui_confirm_reload()`) when the open file changes on disk while the buffer has unsaved edits, allowing the user to reload from disk (`r`/`y`) or keep the modified buffer (`k`/`n`/`Esc`), as well as pre-save conflict detection on `Ctrl+S`.
+- Added unit tests in `tests/test_runner.c` and PTY integration tests in `tests/test_cli_pty.py` covering silent reload, cursor tracking, and dirty-buffer prompts.
+
 ## 0.3.1 - 2026-12-13
 - Added UTF-8 BOM detection and stripping on load in `buffer_load()` and `epub_parse_front_matter()`.
 - Added EPUB 3 landmark navigation (`<nav epub:type="landmarks">`) in `EPUB/nav.xhtml`.

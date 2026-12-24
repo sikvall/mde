@@ -139,6 +139,14 @@ int ui_confirm_quit(Editor *ed);
 int ui_confirm_recover(Editor *ed, const char *file_path);
 
 /**
+ * @brief Prompt the user when the open file changed on disk while the buffer has unsaved edits.
+ *
+ * @param ed Pointer to the Editor instance.
+ * @return true to reload the file from disk (discarding buffer changes), false to keep buffer.
+ */
+bool ui_confirm_reload(Editor *ed);
+
+/**
  * @brief Check whether a filesystem path already exists and whether it is a directory.
  *
  * @param path Path to inspect.

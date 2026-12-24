@@ -175,6 +175,7 @@ static const HelpEntry s_user_guide[] = {
 	{ HELP_LINE_SECTION, "8. SETTINGS, BACKUPS & RECOVERY", NULL },
 	{ HELP_LINE_TEXT, "Press Alt+. to adjust wrap, tab size, backups, hints, color theme, and search modes; saving writes ~/.config/mde/config automatically.", NULL },
 	{ HELP_LINE_TEXT, "Dirty files autosave to #filename# every 15s; reopening offers recovery.", NULL },
+	{ HELP_LINE_TEXT, "External disk changes silently reload clean buffers (keeping cursor position); modified buffers prompt to Reload (r/y) or Keep (k/n).", NULL },
 	{ HELP_LINE_TEXT, "Terminal bracketed paste inserts multi-line text as one undoable step.", NULL }
 };
 

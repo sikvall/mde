@@ -3631,6 +3631,7 @@ bool editor_recover_autosave(Editor *ed, const char *file_path)
 
 	free(ed->buffer.file_path);
 	ed->buffer.file_path = strdup(file_path);
+	buffer_refresh_disk_stat(&ed->buffer);
 	ed->buffer.is_dirty = true;
 	ed->buffer.saved_depth_valid = false;
 	ed->cursor_row = 0;
@@ -3689,6 +3690,159 @@ bool editor_open(Editor *ed, const char *path)
 		editor_set_status(ed, "Cannot open %s", path);
 		return false;
 	}
+}
+
+/** @brief Reload the open file from disk while preserving cursor and viewport position. */
+bool editor_reload(Editor *ed, bool silent)
+{
+	if (!ed || !ed->buffer.file_path || !ed->buffer.file_path[0]) return false;
+
+	char *path_copy = strdup(ed->buffer.file_path);
+	if (!path_copy) return false;
+
+	size_t old_row = ed->cursor_row;
+	size_t old_col = ed->cursor_col;
+	size_t old_count = buffer_line_count(&ed->buffer);
+	const char *old_line_ptr = buffer_line(&ed->buffer, old_row);
+	int old_vcol = utf8_byte_to_col_tabs(old_line_ptr, old_col, ed->tab_size);
+
+	char *old_line = strdup(old_line_ptr);
+	char *old_prev = (old_row > 0) ? strdup(buffer_line(&ed->buffer, old_row - 1)) : NULL;
+	char *old_next = (old_row + 1 < old_count) ? strdup(buffer_line(&ed->buffer, old_row + 1)) : NULL;
+
+	size_t old_scroll_row = ed->scroll_row;
+	int old_scroll_subline = ed->scroll_subline;
+	size_t old_scroll_col = ed->scroll_col;
+	size_t old_preview_scroll = ed->preview_scroll_row;
+
+	if (!buffer_load(&ed->buffer, path_copy)) {
+		if (!silent) {
+			editor_set_status(ed, "Cannot reload %s", path_copy);
+		}
+		free(old_line);
+		free(old_prev);
+		free(old_next);
+		free(path_copy);
+		return false;
+	}
+
+	backup_remove_autosave(path_copy);
+	ed->last_autosave_time = 0;
+	editor_break_undo_group(ed);
+
+	size_t new_count = buffer_line_count(&ed->buffer);
+	size_t new_row = (old_row < new_count) ? old_row : (new_count > 0 ? new_count - 1 : 0);
+	bool exact_line_match = false;
+
+	if (old_line && new_count > 0) {
+		if (old_row < new_count && strcmp(buffer_line(&ed->buffer, old_row), old_line) == 0) {
+			new_row = old_row;
+			exact_line_match = true;
+		} else {
+			/* Check if surrounding lines stayed at old_row (meaning old_row was edited in place) */
+			bool edited_in_place = false;
+			if (old_row < new_count && (old_prev || old_next)) {
+				bool prev_ok = (!old_prev) ||
+					(old_row > 0 && strcmp(buffer_line(&ed->buffer, old_row - 1), old_prev) == 0);
+				bool next_ok = (!old_next) ||
+					(old_row + 1 < new_count && strcmp(buffer_line(&ed->buffer, old_row + 1), old_next) == 0);
+				if (prev_ok && next_ok) {
+					edited_in_place = true;
+				}
+			}
+
+			bool has_content = false;
+			for (const char *p = old_line; *p; ++p) {
+				if (*p != ' ' && *p != '\t') {
+					has_content = true;
+					break;
+				}
+			}
+
+			if (!edited_in_place && has_content) {
+				size_t best_row = new_row;
+				int best_score = -1;
+				size_t best_dist = SIZE_MAX;
+
+				for (size_t r = 0; r < new_count; ++r) {
+					if (strcmp(buffer_line(&ed->buffer, r), old_line) != 0) continue;
+					int score = 0;
+					if (old_prev && r > 0 &&
+					    strcmp(buffer_line(&ed->buffer, r - 1), old_prev) == 0) {
+						score++;
+					}
+					if (old_next && r + 1 < new_count &&
+					    strcmp(buffer_line(&ed->buffer, r + 1), old_next) == 0) {
+						score++;
+					}
+					size_t dist = (r >= old_row) ? (r - old_row) : (old_row - r);
+					if (score > best_score || (score == best_score && dist < best_dist)) {
+						best_score = score;
+						best_dist = dist;
+						best_row = r;
+					}
+				}
+
+				if (best_score >= 0) {
+					new_row = best_row;
+					exact_line_match = true;
+				}
+			}
+		}
+	}
+
+	ed->cursor_row = new_row;
+	const char *new_line = buffer_line(&ed->buffer, new_row);
+	size_t new_line_len = buffer_line_len(&ed->buffer, new_row);
+	if (exact_line_match && old_col <= new_line_len) {
+		ed->cursor_col = old_col;
+	} else {
+		ed->cursor_col = utf8_col_to_byte_tabs(new_line, old_vcol, ed->tab_size);
+		if (ed->cursor_col > new_line_len) {
+			ed->cursor_col = new_line_len;
+		}
+	}
+	editor_sync_target_col(ed);
+
+	if (new_row >= old_row) {
+		size_t delta = new_row - old_row;
+		ed->scroll_row = old_scroll_row + delta;
+	} else {
+		size_t delta = old_row - new_row;
+		ed->scroll_row = (old_scroll_row > delta) ? (old_scroll_row - delta) : 0;
+	}
+	if (new_count > 0 && ed->scroll_row >= new_count) {
+		ed->scroll_row = new_count - 1;
+	}
+	ed->scroll_subline = exact_line_match ? old_scroll_subline : 0;
+	ed->scroll_col = old_scroll_col;
+	ed->preview_scroll_row = old_preview_scroll;
+	ed->mark_active = false;
+	ed->search_active = false;
+	ed->rendered_dirty = true;
+	ed->backup_made = false;
+
+	editor_refresh_rendered(ed);
+	if (ed->view_mode == VIEW_PREVIEW && ed->rendered_doc.count > 0) {
+		size_t vr = (ed->view_rows > 0) ? (size_t)ed->view_rows : 24;
+		size_t max_p = (ed->rendered_doc.count > vr) ? (ed->rendered_doc.count - vr) : 0;
+		if (ed->preview_scroll_row > max_p) {
+			ed->preview_scroll_row = max_p;
+		}
+	}
+	editor_update_scroll(ed, ed->view_rows > 0 ? ed->view_rows : 24);
+
+	if (!silent) {
+		const char *slash = strrchr(path_copy, '/');
+		const char *base = (slash && slash[1]) ? (slash + 1) : path_copy;
+		editor_set_status(ed, "Reloaded %s from disk", base);
+	}
+
+	free(old_line);
+	free(old_prev);
+	free(old_next);
+	free(path_copy);
+	return true;
 }
 
 /** @brief Return the current monotonic clock time in milliseconds. */

@@ -44,6 +44,12 @@ typedef struct {
 	size_t saved_undo_depth;     /**< Undo stack depth at last load/save */
 	bool saved_depth_valid;      /**< False if undo history branched past saved state */
 	bool has_crlf_endings;       /**< True if source file uses CR+LF line endings */
+	bool has_disk_stat;          /**< True if disk metadata reflects last load/save */
+	int64_t disk_mtime_sec;      /**< File mtime (seconds) at last load/save */
+	int64_t disk_mtime_nsec;     /**< File mtime (nanoseconds) at last load/save */
+	int64_t disk_size;           /**< File byte size at last load/save */
+	uint64_t disk_ino;           /**< File inode number at last load/save */
+	uint64_t disk_dev;           /**< File device ID at last load/save */
 } Buffer;
 
 /**
@@ -86,6 +92,27 @@ bool buffer_save(Buffer *buf, const char *file_path);
  * @return true on success, false on write error.
  */
 bool buffer_write_stream(const Buffer *buf, FILE *f);
+
+/**
+ * @brief Update recorded on-disk metadata (mtime, size, inode, device) for buf->file_path.
+ *
+ * Call this after acknowledging or ignoring an external change so subsequent
+ * checks only trigger on newer modifications.
+ *
+ * @param buf Pointer to Buffer structure.
+ */
+void buffer_refresh_disk_stat(Buffer *buf);
+
+/**
+ * @brief Check whether buf->file_path has been modified on disk since the last load/save.
+ *
+ * Compares nanosecond modification time, byte size, inode, and device ID against
+ * the snapshot captured by buffer_load(), buffer_save(), or buffer_refresh_disk_stat().
+ *
+ * @param buf Pointer to Buffer structure.
+ * @return true if the file exists on disk and differs from the recorded snapshot.
+ */
+bool buffer_file_changed_on_disk(const Buffer *buf);
 
 /**
  * @brief Access line content by 0-indexed row number.

@@ -19,7 +19,7 @@
 1. **Distraction-Free Writing & Live Dual-Pane Preview**: Flicker-free terminal rendering with steady non-flashing cursors (`█` insert, `_` overwrite) across Split, In-Place Rich, and Fullscreen Preview modes.
 2. **Nano-Compatible Muscle Memory**: Familiar shortcuts (`^X`, `^O`, `^R`, `^S`, `^W`, `^K`, `^U`, `^G`, `M-U`/`M-E` undo/redo) plus Markdown authoring and navigation shortcuts.
 3. **Multi-File Document & Book Authoring**: Local link following (`F7`/`Alt+O`), link/footnote history (`F8`/`Alt+-`), outline navigation (`F9`/`Alt+T`), and built-in multi-file export (HTML5, XML/DocBook 5, EPUB 2/3, LaTeX, and UNIX man pages).
-4. **Data Safety First**: Atomic temp-file saves with symlink resolution and permission preservation, CRLF/LF and trailing-newline fidelity, exact dirty tracking, save/discard prompts, async-signal-safe shutdown, and Emacs-style `~` backup and `#file#` recovery files.
+4. **Data Safety First**: Atomic temp-file saves with symlink resolution and permission preservation, CRLF/LF and trailing-newline fidelity, exact dirty tracking, background file-change detection (silent reload preserving cursor position on clean buffers; reload/keep prompt on dirty buffers), save/discard prompts, async-signal-safe shutdown, and Emacs-style `~` backup and `#file#` recovery files.
 5. **Minimal Runtime Dependencies**: Pure C11 standard library + `libncursesw` + `libzip`.
 
 ---
@@ -29,7 +29,7 @@
 ```bash
 ./configure          # Detect C11 compiler, ncursesw, libzip, and generate Makefile
 make                 # Build binaries -> bin/mde, bin/md2epub (objects in obj/ with .d deps)
-make check           # Build & run C11 unit test suite -> bin/test_runner (958 assertions)
+make check           # Build & run C11 unit test suite -> bin/test_runner (989 assertions)
 make fuzz            # Build & run automated lexer/UTF-8 fuzz harness -> bin/fuzz_runner
 python3 tests/test_cli_pty.py  # Run non-interactive CLI, EPUB, and PTY smoke tests
 make sanitize        # Build and test with AddressSanitizer & UBSan
@@ -75,7 +75,7 @@ mde/
 │   ├── version.h             # Centralized version macros and app metadata
 │   ├── config.h / .c         # Configuration loader/saver (~/.config/mde/config)
 │   ├── backup.h / .c         # Atomic tilde (~) backups and #file# autosave recovery
-│   ├── buffer.h / .c         # Dynamic line buffer, CRLF fidelity, atomic saves
+│   ├── buffer.h / .c         # Dynamic line buffer, CRLF fidelity, atomic saves, disk-stat watching
 │   ├── undo.h / .c           # Multi-level grouped undo/redo action stacks
 │   ├── utf8.h / .c           # UTF-8 boundary, codepoint, and tab-aware visual width math
 │   ├── markdown.h / .c       # Streaming Markdown lexer, MdFenceState, and slug generator
@@ -98,7 +98,7 @@ mde/
 │   ├── ui_dialog_*.c         # Modals: file, help, export, metadata, outline, settings, stats
 │   └── main.c                # Event loop, CLI parsing, signal handling, key & mouse dispatch
 └── tests/
-    ├── test_runner.c         # C11 unit test suite (958 assertions)
+    ├── test_runner.c         # C11 unit test suite (989 assertions)
     ├── fuzz_runner.c         # Automated Markdown lexer & UTF-8 fuzz harness (make fuzz)
     └── test_cli_pty.py       # Non-interactive CLI, EPUB, and PTY smoke test suite
 ```
@@ -107,7 +107,7 @@ mde/
 
 ## 4. Key Subsystems & Architecture
 
-- **Buffer, Undo & Backups (`buffer.c`, `undo.c`, `backup.c`)**: Dynamic line array with `Buffer.has_crlf_endings` and shared `buffer_write_stream()` preserving CRLF/LF and trailing empty lines. Saves and backups write to sibling temp files (`mkstemp`), preserve permissions, refuse symlinks, and atomically `rename()`. Undo actions use monotonic group IDs separating typing batches, cursor moves, and composite edits.
+- **Buffer, Undo & Backups (`buffer.c`, `undo.c`, `backup.c`)**: Dynamic line array with `Buffer.has_crlf_endings` and shared `buffer_write_stream()` preserving CRLF/LF and trailing empty lines. Saves and backups write to sibling temp files (`mkstemp`), preserve permissions, refuse symlinks, and atomically `rename()`. `buffer_file_changed_on_disk()` tracks nanosecond `mtime`, size, inode, and device IDs for background reload detection. Undo actions use monotonic group IDs separating typing batches, cursor moves, and composite edits.
 - **Configuration (`config.c`)**: Loads and persists settings (`wrap_mode`, `wrap_col`, `tab_size`, `make_backup`, `view_mode`, `show_keybindings`) in `~/.config/mde/config` (or `$XDG_CONFIG_HOME/mde/config`, falling back to `~/.mde/config`).
 - **Markdown Lexer & Renderer (`markdown.c`, `renderer.c`)**: Single-pass streaming line lexer with explicit `MdFenceState` fence matching, intraword `_` rules, balanced URL parentheses, `$O(N)$` delimiter bounds, and `md_slugify_heading()`. `render_document_range()` renders viewport-scoped previews on large (`>1000`-line) files with responsive wrapping, aligned Unicode box tables, and synchronized cursor mapping (`renderer_get_cursor_vcol`).
 - **Editor & Soft-Wrap Geometry (`editor.c`, `editor_link.c`, `editor_search.c`)**: Shared visual-wrap helpers (`editor_line_visual_rows`, `editor_soft_wrap_locate`, `editor_soft_wrap_col_to_byte`, `scroll_subline`) and `tab_size`-aware column math keep editor navigation, rendering, column ruler, and mouse clicks aligned 1:1.

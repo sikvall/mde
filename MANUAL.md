@@ -417,6 +417,22 @@ save or clean exit. If a crash or disconnect leaves a newer `#filename#`
 on disk, reopening the file prompts you to **(y) Recover**, **(d)
 Discard**, or **(n) Ignore** it.
 
+### Background File Reloading
+
+`mde` monitors the currently open file for external modifications in the
+background (for example, edits made by another tool or script):
+
+- **Unmodified buffer**: `mde` performs a **silent reload** automatically
+  while keeping your active view mode and trying to preserve your exact
+  cursor and viewport position (following your line if lines were
+  inserted or removed above it, and clamping cleanly on UTF-8 boundaries
+  if the line or file shrank).
+- **Modified (dirty) buffer**: `mde` prompts you on the status bar to
+  either **Reload from disk** (`r` / `y`, discarding buffer edits) or
+  **Keep buffer** (`k` / `n` / `Esc`). Choosing to keep the buffer
+  suppresses repeat prompts until the file changes again on disk. Pressing
+  `Ctrl+S` also checks for unseen external changes before overwriting.
+
 ---
 
 ## 11. Complete Keybindings Reference

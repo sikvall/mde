@@ -30,6 +30,7 @@ extern "C" {
 #define MDE_WRAP_COL_DEFAULT     68
 #define MDE_LINK_HISTORY_MAX     64
 #define MDE_AUTOSAVE_INTERVAL_MS 15000
+#define MDE_FILE_WATCH_INTERVAL_MS 250
 #define MDE_TAB_SIZE_MIN         1
 #define MDE_TAB_SIZE_MAX         8
 #define MDE_TAB_SIZE_DEFAULT     2
@@ -472,6 +473,19 @@ bool editor_save(Editor *ed, const char *opt_path);
 
 /** @brief Load a file from disk into the editor buffer and reset cursor/scroll. */
 bool editor_open(Editor *ed, const char *path);
+
+/**
+ * @brief Reload the currently open file from disk while preserving cursor and scroll position.
+ *
+ * Attempts to keep the cursor on the same line (even if lines were inserted or removed
+ * above it) and at the same column/visual column, clamping cleanly to valid UTF-8
+ * boundaries if the file shrank.
+ *
+ * @param ed Pointer to Editor.
+ * @param silent When true, reloads silently without posting a status message.
+ * @return true on success, false if no file is open or reloading failed.
+ */
+bool editor_reload(Editor *ed, bool silent);
 
 /**
  * @brief Compute a portable relative path from from_file's directory to to_file.

@@ -1578,3 +1578,51 @@ int ui_confirm_recover(Editor *ed, const char *file_path)
 			return -1;
 	}
 }
+
+/** @brief Prompt the user to reload from disk or keep modified buffer when file changed externally. */
+bool ui_confirm_reload(Editor *ed)
+{
+	if (!ed) return false;
+
+	const char *cur_name = "[No Name]";
+	if (ed->buffer.file_path && ed->buffer.file_path[0]) {
+		const char *slash = strrchr(ed->buffer.file_path, '/');
+		cur_name = (slash && slash[1]) ? (slash + 1) : ed->buffer.file_path;
+	}
+
+	char msg[256];
+	snprintf(msg, sizeof(msg),
+		 "File '%s' changed on disk! (r/y = Reload from disk, k/n = Keep buffer): ",
+		 cur_name);
+
+	while (1) {
+		int rows, cols;
+		getmaxyx(stdscr, rows, cols);
+		int y = rows > 0 ? rows - 1 : 0;
+
+		move(y, 0);
+		clrtoeol();
+
+		attron(COLOR_PAIR(CP_STATUS_BAR_DIRTY) | A_BOLD);
+		if (cols > 2) {
+			mvaddnstr(y, 1, msg, cols - 2);
+		}
+		attroff(COLOR_PAIR(CP_STATUS_BAR_DIRTY) | A_BOLD);
+		refresh();
+
+		int ch = getch();
+		if (ch == ERR) continue;
+		if (ch == KEY_RESIZE) {
+			ed->rendered_dirty = true;
+			erase();
+			ui_draw(ed);
+			continue;
+		}
+		if (ch == 'r' || ch == 'R' || ch == 'y' || ch == 'Y') {
+			return true;
+		}
+		if (ch == 'k' || ch == 'K' || ch == 'n' || ch == 'N' || ch == 27 || ch == 3) {
+			return false;
+		}
+	}
+}

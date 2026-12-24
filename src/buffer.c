@@ -18,6 +18,69 @@
 static const char EMPTY_STR[] = "";
 
 /**
+ * @brief Store stat metadata from st into buf's on-disk snapshot fields.
+ */
+static void buffer_record_disk_stat(Buffer *buf, const struct stat *st)
+{
+	if (!buf || !st) return;
+	buf->has_disk_stat = true;
+#if defined(__APPLE__)
+	buf->disk_mtime_sec = (int64_t)st->st_mtimespec.tv_sec;
+	buf->disk_mtime_nsec = (int64_t)st->st_mtimespec.tv_nsec;
+#else
+	buf->disk_mtime_sec = (int64_t)st->st_mtim.tv_sec;
+	buf->disk_mtime_nsec = (int64_t)st->st_mtim.tv_nsec;
+#endif
+	buf->disk_size = (int64_t)st->st_size;
+	buf->disk_ino = (uint64_t)st->st_ino;
+	buf->disk_dev = (uint64_t)st->st_dev;
+}
+
+/** @brief Refresh recorded on-disk metadata for buf->file_path. */
+void buffer_refresh_disk_stat(Buffer *buf)
+{
+	if (!buf) return;
+	if (!buf->file_path || !buf->file_path[0]) {
+		buf->has_disk_stat = false;
+		return;
+	}
+	struct stat st;
+	if (stat(buf->file_path, &st) == 0 && S_ISREG(st.st_mode)) {
+		buffer_record_disk_stat(buf, &st);
+	} else {
+		buf->has_disk_stat = false;
+	}
+}
+
+/** @brief Return true if buf->file_path exists on disk and changed since last load/save. */
+bool buffer_file_changed_on_disk(const Buffer *buf)
+{
+	if (!buf || !buf->file_path || !buf->file_path[0]) return false;
+
+	struct stat st;
+	if (stat(buf->file_path, &st) != 0 || !S_ISREG(st.st_mode)) {
+		return false;
+	}
+	if (!buf->has_disk_stat) {
+		return true;
+	}
+
+#if defined(__APPLE__)
+	int64_t mtime_sec = (int64_t)st.st_mtimespec.tv_sec;
+	int64_t mtime_nsec = (int64_t)st.st_mtimespec.tv_nsec;
+#else
+	int64_t mtime_sec = (int64_t)st.st_mtim.tv_sec;
+	int64_t mtime_nsec = (int64_t)st.st_mtim.tv_nsec;
+#endif
+
+	return (mtime_sec != buf->disk_mtime_sec ||
+		mtime_nsec != buf->disk_mtime_nsec ||
+		(int64_t)st.st_size != buf->disk_size ||
+		(uint64_t)st.st_ino != buf->disk_ino ||
+		(uint64_t)st.st_dev != buf->disk_dev);
+}
+
+/**
  * @brief Initialize an individual Line structure with small default capacity.
  */
 static bool line_init(Line *line)
@@ -87,6 +150,12 @@ void buffer_init(Buffer *buf)
 	buf->saved_undo_depth = 0;
 	buf->saved_depth_valid = true;
 	buf->has_crlf_endings = false;
+	buf->has_disk_stat = false;
+	buf->disk_mtime_sec = 0;
+	buf->disk_mtime_nsec = 0;
+	buf->disk_size = 0;
+	buf->disk_ino = 0;
+	buf->disk_dev = 0;
 }
 
 /** @brief Release all lines, file path, and undo/redo history owned by buf. */
@@ -103,6 +172,7 @@ void buffer_free(Buffer *buf)
 
 	free(buf->file_path);
 	buf->file_path = NULL;
+	buf->has_disk_stat = false;
 
 	undo_stack_free(&buf->undo_stack);
 	undo_stack_free(&buf->redo_stack);
@@ -170,6 +240,9 @@ bool buffer_load(Buffer *buf, const char *file_path)
 
 	FILE *f = fopen(file_path, "rb");
 	if (!f) return false;
+
+	struct stat fst;
+	bool has_fst = (fstat(fileno(f), &fst) == 0 && S_ISREG(fst.st_mode));
 
 	Line *tmp_lines = NULL;
 	size_t tmp_count = 0;
@@ -265,6 +338,11 @@ bool buffer_load(Buffer *buf, const char *file_path)
 	buf->saved_undo_depth = 0;
 	buf->saved_depth_valid = true;
 	buf->has_crlf_endings = detected_crlf;
+	if (has_fst) {
+		buffer_record_disk_stat(buf, &fst);
+	} else {
+		buf->has_disk_stat = false;
+	}
 	return true;
 }
 
@@ -430,6 +508,7 @@ bool buffer_save(Buffer *buf, const char *file_path)
 	buf->is_dirty = false;
 	buf->saved_undo_depth = buf->undo_stack.count;
 	buf->saved_depth_valid = true;
+	buffer_refresh_disk_stat(buf);
 	return true;
 }
 
