@@ -828,6 +828,8 @@ void render_document_range(const Buffer *buf, int width, size_t start_row, size_
 		}
 	}
 
+	int active_list_cont_indent = 0;
+
 	for (size_t row = start_row; row < end_row; ++row) {
 		const char *raw_line = buffer_line(buf, row);
 		size_t raw_len = buffer_line_len(buf, row);
@@ -836,6 +838,7 @@ void render_document_range(const Buffer *buf, int width, size_t start_row, size_
 		md_parse_line_state(raw_line, raw_len, &fence, &pl);
 
 		if (pl.is_code_block) {
+			active_list_cont_indent = 0;
 			if (pl.span_count > 0 && pl.spans[0].type == MD_CODE_FENCE) {
 				RenderedLine *rl = doc_add_line(out_doc, row);
 				int max_cols = width > 4 ? (width - 3) : 4;
@@ -887,6 +890,7 @@ void render_document_range(const Buffer *buf, int width, size_t start_row, size_
 				}
 			}
 		} else if (pl.is_table_row) {
+			active_list_cont_indent = 0;
 			/* Collect full contiguous table block and render with aligned box borders */
 			md_parsed_line_free(&pl);
 			size_t t_end = row + 1;
@@ -905,6 +909,7 @@ void render_document_range(const Buffer *buf, int width, size_t start_row, size_
 			row = t_end - 1;
 			continue;
 		} else if (pl.is_hrule) {
+			active_list_cont_indent = 0;
 			RenderedLine *rl = doc_add_line(out_doc, row);
 			char hr[1024];
 			size_t w = width > 4 ? (size_t)(width - 3) : 4;
@@ -917,6 +922,7 @@ void render_document_range(const Buffer *buf, int width, size_t start_row, size_
 			hr[hr_bytes] = '\0';
 			line_add_chunk(rl, hr, hr_bytes, COLOR_PAIR(CP_HRULE) | A_BOLD);
 		} else if (pl.header_level > 0) {
+			active_list_cont_indent = 0;
 			RenderedLine *rl = doc_add_line(out_doc, row);
 			attr_t head_attr = theme_token_attr((MdTokenType)(MD_HEADER_TEXT_1 + (pl.header_level - 1) * 2), false);
 			render_inline_spans(rl, raw_line, &pl, 0, pl.span_count, true, head_attr);
@@ -947,6 +953,7 @@ void render_document_range(const Buffer *buf, int width, size_t start_row, size_
 				line_add_chunk(rl_bar, bar, b, COLOR_PAIR(CP_HEADER2));
 			}
 		} else if (pl.is_blockquote) {
+			active_list_cont_indent = 0;
 			RenderedLine *rl = doc_add_line(out_doc, row);
 			line_add_chunk(rl, "▎ ", 4, COLOR_PAIR(CP_HEADER1) | A_BOLD);
 			int max_w = width > 4 ? (width - 4) : 80;
@@ -954,6 +961,7 @@ void render_document_range(const Buffer *buf, int width, size_t start_row, size_
 										"▎ ", 4, COLOR_PAIR(CP_HEADER1) | A_BOLD,
 										2, raw_line, &pl, 0, pl.span_count, false, 0);
 		} else if (pl.is_footnote_def) {
+			active_list_cont_indent = 0;
 			RenderedLine *rl = doc_add_line(out_doc, row);
 			line_add_chunk(rl, "  ⚓ ", 6, COLOR_PAIR(CP_HEADER3) | A_BOLD);
 			int max_w = width > 4 ? (width - 4) : 80;
@@ -963,67 +971,131 @@ void render_document_range(const Buffer *buf, int width, size_t start_row, size_
 		} else if (pl.is_list_item) {
 			RenderedLine *rl = doc_add_line(out_doc, row);
 			size_t body_start = 0;
-			int initial_indent = 4;
-			char cont_indent[32] = "    ";
+			size_t depth = pl.list_indent / 2;
+			size_t pad_spaces = 2 + depth * 2;
+			if (pad_spaces > 20) pad_spaces = 20;
+			int initial_indent = (int)pad_spaces;
+			char pad_buf[24];
+			memset(pad_buf, ' ', pad_spaces);
+			pad_buf[pad_spaces] = '\0';
 
 			for (size_t i = 0; i < pl.span_count; ++i) {
 				MdSpan *sp = &pl.spans[i];
 				if (sp->type == MD_LIST_BULLET) {
 					if (pl.is_task) {
-						size_t ind = 0;
-						while (ind < sp->end && (raw_line[ind] == ' ' || raw_line[ind] == '\t')) ind++;
-						if (ind > 0) line_add_chunk(rl, raw_line, ind, COLOR_PAIR(CP_DEFAULT));
-						initial_indent = (int)ind;
+						if (pad_spaces > 0) {
+							line_add_chunk(rl, pad_buf, pad_spaces, COLOR_PAIR(CP_DEFAULT));
+						}
+						initial_indent = (int)pad_spaces;
 					} else {
 						size_t bpos = sp->start;
 						while (bpos < sp->end && (raw_line[bpos] == ' ' || raw_line[bpos] == '\t')) bpos++;
 						if (bpos < sp->end && isdigit((unsigned char)raw_line[bpos])) {
-							line_add_chunk(rl, raw_line + sp->start, sp->end - sp->start,
-										   COLOR_PAIR(CP_HEADER2) | A_BOLD);
-							initial_indent = (int)(sp->end - sp->start);
+							size_t mend = bpos;
+							while (mend < sp->end && (isdigit((unsigned char)raw_line[mend]) ||
+								   raw_line[mend] == '.' || raw_line[mend] == ')')) {
+								mend++;
+							}
+							if (pad_spaces > 0) {
+								line_add_chunk(rl, pad_buf, pad_spaces, COLOR_PAIR(CP_DEFAULT));
+							}
+							char num_buf[32];
+							size_t mlen = mend - bpos;
+							if (mlen > sizeof(num_buf) - 2) mlen = sizeof(num_buf) - 2;
+							memcpy(num_buf, raw_line + bpos, mlen);
+							num_buf[mlen] = ' ';
+							num_buf[mlen + 1] = '\0';
+							line_add_chunk(rl, num_buf, mlen + 1, COLOR_PAIR(CP_HEADER2) | A_BOLD);
+							initial_indent = (int)(pad_spaces + mlen + 1);
 						} else {
-							size_t depth = pl.list_indent / 2;
-							size_t pad_spaces = 2 + depth * 2;
-							if (pad_spaces > 20) pad_spaces = 20;
-							static const char *const k_bullets[3] = { "• ", "◦ ", "▪ " };
-							int cp = (depth % 3 == 2) ? CP_HEADER3 : CP_HEADER2;
-							char bstr[32];
-							memset(bstr, ' ', pad_spaces);
-							size_t blen = strlen(k_bullets[depth % 3]);
-							memcpy(bstr + pad_spaces, k_bullets[depth % 3], blen);
-							bstr[pad_spaces + blen] = '\0';
-							line_add_chunk(rl, bstr, pad_spaces + blen, COLOR_PAIR(cp) | A_BOLD);
+							static const char *const k_bullets[4] = { "• ", "◦ ", "▪ ", "‣ " };
+							int cp = (depth % 4 == 2) ? CP_HEADER3
+								   : (depth % 4 == 3) ? CP_HEADER4
+													  : CP_HEADER2;
+							if (pad_spaces > 0) {
+								line_add_chunk(rl, pad_buf, pad_spaces, COLOR_PAIR(CP_DEFAULT));
+							}
+							const char *bul = k_bullets[depth % 4];
+							line_add_chunk(rl, bul, strlen(bul), COLOR_PAIR(cp) | A_BOLD);
 							initial_indent = (int)(pad_spaces + 2);
 						}
 					}
 					body_start = i + 1;
 				} else if (sp->type == MD_TASK_UNCHECKED) {
-					line_add_chunk(rl, "☐  ", 5, COLOR_PAIR(CP_TASK_UNCHECKED) | A_BOLD);
-					initial_indent += 3;
+					line_add_chunk(rl, "☐ ", 4, COLOR_PAIR(CP_TASK_UNCHECKED) | A_BOLD);
+					initial_indent += 2;
 					body_start = i + 1;
 				} else if (sp->type == MD_TASK_CHECKED) {
-					line_add_chunk(rl, "☑  ", 5, COLOR_PAIR(CP_TASK_CHECKED) | A_BOLD);
-					initial_indent += 3;
+					line_add_chunk(rl, "☑ ", 4, COLOR_PAIR(CP_TASK_CHECKED) | A_BOLD);
+					initial_indent += 2;
 					body_start = i + 1;
 				} else {
 					break;
 				}
 			}
+			/* Skip redundant separator space span emitted right after [ ] / [x] */
+			if (pl.is_task && body_start < pl.span_count &&
+				pl.spans[body_start].type == MD_TEXT &&
+				pl.spans[body_start].start == pl.task_bracket_start + 3) {
+				bool all_ws = true;
+				for (size_t k = pl.spans[body_start].start; k < pl.spans[body_start].end; ++k) {
+					if (raw_line[k] != ' ' && raw_line[k] != '\t') { all_ws = false; break; }
+				}
+				if (all_ws) body_start++;
+			}
+
 			if (initial_indent < 0) initial_indent = 0;
-			if (initial_indent > 24) initial_indent = 24;
+			if (initial_indent > 28) initial_indent = 28;
+			char cont_indent[32];
 			memset(cont_indent, ' ', (size_t)initial_indent);
-			cont_indent[initial_indent] = 0;
+			cont_indent[initial_indent] = '\0';
+			active_list_cont_indent = initial_indent;
+
 			int max_w = width > 4 ? (width - 4) : 80;
 			render_inline_spans_wrapped(out_doc, &rl, row, max_w,
 										cont_indent, (size_t)initial_indent, COLOR_PAIR(CP_DEFAULT),
 										initial_indent, raw_line, &pl, body_start, pl.span_count, false, 0);
 		} else {
 			RenderedLine *rl = doc_add_line(out_doc, row);
-			if (raw_len > 0) {
-				int max_w = width > 4 ? (width - 4) : 80;
-				render_inline_spans_wrapped(out_doc, &rl, row, max_w,
-											"", 0, COLOR_PAIR(CP_DEFAULT),
-											0, raw_line, &pl, 0, pl.span_count, false, 0);
+			if (raw_len == 0) {
+				active_list_cont_indent = 0;
+			} else {
+				bool is_ws_only = true;
+				size_t lead = 0;
+				while (lead < raw_len && (raw_line[lead] == ' ' || raw_line[lead] == '\t')) lead++;
+				if (lead < raw_len) is_ws_only = false;
+
+				if (is_ws_only) {
+					active_list_cont_indent = 0;
+				} else if (active_list_cont_indent > 0 && lead > 0) {
+					/* Hard-wrapped continuation line of an active list item: align under item text */
+					char cont_indent[32];
+					int ci = active_list_cont_indent;
+					if (ci > 28) ci = 28;
+					memset(cont_indent, ' ', (size_t)ci);
+					cont_indent[ci] = '\0';
+					line_add_chunk(rl, cont_indent, (size_t)ci, COLOR_PAIR(CP_DEFAULT));
+
+					/* Trim leading whitespace from the first span so alignment is exact */
+					size_t first_span = 0;
+					while (first_span < pl.span_count && pl.spans[first_span].end <= lead) {
+						first_span++;
+					}
+					if (first_span < pl.span_count && pl.spans[first_span].start < lead) {
+						pl.spans[first_span].start = lead;
+					}
+
+					int max_w = width > 4 ? (width - 4) : 80;
+					render_inline_spans_wrapped(out_doc, &rl, row, max_w,
+												cont_indent, (size_t)ci, COLOR_PAIR(CP_DEFAULT),
+												ci, raw_line, &pl, first_span, pl.span_count, false, 0);
+				} else {
+					active_list_cont_indent = 0;
+					int max_w = width > 4 ? (width - 4) : 80;
+					render_inline_spans_wrapped(out_doc, &rl, row, max_w,
+												"", 0, COLOR_PAIR(CP_DEFAULT),
+												0, raw_line, &pl, 0, pl.span_count, false, 0);
+				}
 			}
 		}
 
@@ -1091,16 +1163,24 @@ int renderer_get_cursor_vcol(const Buffer *buf, const RenderedDoc *doc, size_t r
 			vcol += 2; /* "│ " */
 		}
 	} else if (pl.is_list_item) {
+		size_t pad_spaces = 2 + (pl.list_indent / 2) * 2;
+		if (pad_spaces > 20) pad_spaces = 20;
 		if (pl.is_task) {
-			size_t ind = 0;
-			while (ind < raw_len && (raw_line[ind] == ' ' || raw_line[ind] == '\t')) ind++;
-			vcol += (int)ind + 3; /* checkbox + spaces */
-		} else if (pl.span_count > 0 && pl.spans[0].type == MD_LIST_BULLET &&
-				   pl.spans[0].end > pl.spans[0].start && isdigit((unsigned char)raw_line[pl.spans[0].start])) {
-			vcol += utf8_visual_width_range(raw_line, pl.spans[0].start, pl.spans[0].end);
+			vcol += (int)(pad_spaces + 2); /* pad + checkbox + space */
+		} else if (pl.span_count > 0 && pl.spans[0].type == MD_LIST_BULLET) {
+			size_t bpos = pl.spans[0].start;
+			while (bpos < pl.spans[0].end && (raw_line[bpos] == ' ' || raw_line[bpos] == '\t')) bpos++;
+			if (bpos < pl.spans[0].end && isdigit((unsigned char)raw_line[bpos])) {
+				size_t mend = bpos;
+				while (mend < pl.spans[0].end && (isdigit((unsigned char)raw_line[mend]) ||
+					   raw_line[mend] == '.' || raw_line[mend] == ')')) {
+					mend++;
+				}
+				vcol += (int)(pad_spaces + (mend - bpos) + 1);
+			} else {
+				vcol += (int)(pad_spaces + 2);
+			}
 		} else {
-			size_t pad_spaces = 2 + (pl.list_indent / 2) * 2;
-			if (pad_spaces > 20) pad_spaces = 20;
 			vcol += (int)(pad_spaces + 2);
 		}
 	}
@@ -1110,12 +1190,19 @@ int renderer_get_cursor_vcol(const Buffer *buf, const RenderedDoc *doc, size_t r
 
 		if (md_is_header_marker(sp->type) ||
 			sp->type == MD_BLOCKQUOTE_MARKER ||
-			(sp->type == MD_LIST_BULLET && !isdigit((unsigned char)raw_line[sp->start])) ||
+			sp->type == MD_LIST_BULLET ||
 			sp->type == MD_TASK_UNCHECKED ||
 			sp->type == MD_TASK_CHECKED ||
 			is_stripped_inline_marker(sp->type)) {
 			s++;
 			continue;
+		}
+		if (pl.is_task && sp->type == MD_TEXT && sp->start == pl.task_bracket_start + 3) {
+			bool all_ws = true;
+			for (size_t k = sp->start; k < sp->end; ++k) {
+				if (raw_line[k] != ' ' && raw_line[k] != '\t') { all_ws = false; break; }
+			}
+			if (all_ws) { s++; continue; }
 		}
 
 		/* Handle rendered link sequence: [label](url) -> label + " ↗"/" →"/" ↓" */

@@ -168,10 +168,52 @@ typedef enum {
 	HTML_BLK_TASK, HTML_BLK_QUOTE, HTML_BLK_TABLE
 } HtmlBlockState;
 
-/** @brief Close the currently open HTML block element and reset state to HTML_BLK_NONE. */
-static void html_close_block(FILE *f, HtmlBlockState *blk)
+#define HTML_LIST_MAX_DEPTH 16
+
+typedef struct {
+	HtmlBlockState type;
+	size_t indent;
+} HtmlListLevel;
+
+typedef struct {
+	HtmlBlockState blk;
+	HtmlListLevel stack[HTML_LIST_MAX_DEPTH];
+	size_t depth;
+	bool li_open;
+} HtmlBlockCtx;
+
+static void html_open_list_tag(FILE *f, HtmlBlockState type)
 {
-	switch (*blk) {
+	if (type == HTML_BLK_TASK) fputs("<ul class=\"task-list\">\n", f);
+	else if (type == HTML_BLK_OL) fputs("<ol>\n", f);
+	else fputs("<ul>\n", f);
+}
+
+static void html_close_list_tag(FILE *f, HtmlBlockState type)
+{
+	if (type == HTML_BLK_OL) fputs("</ol>\n", f);
+	else fputs("</ul>\n", f);
+}
+
+/** @brief Close the currently open HTML block element (including nested lists) and reset state. */
+static void html_close_block(FILE *f, HtmlBlockCtx *ctx)
+{
+	if (ctx->depth > 0) {
+		while (ctx->depth > 0) {
+			if (ctx->li_open) {
+				fputs("</li>\n", f);
+				ctx->li_open = false;
+			}
+			html_close_list_tag(f, ctx->stack[ctx->depth - 1].type);
+			ctx->depth--;
+			if (ctx->depth > 0) {
+				fputs("</li>\n", f);
+			}
+		}
+		ctx->blk = HTML_BLK_NONE;
+		return;
+	}
+	switch (ctx->blk) {
 	case HTML_BLK_PARA:  fputs("</p>\n", f);              break;
 	case HTML_BLK_UL:
 	case HTML_BLK_TASK:  fputs("</ul>\n", f);             break;
@@ -181,7 +223,7 @@ static void html_close_block(FILE *f, HtmlBlockState *blk)
 	case HTML_BLK_NONE:
 	default:             break;
 	}
-	*blk = HTML_BLK_NONE;
+	ctx->blk = HTML_BLK_NONE;
 }
 
 /** @brief Render a single document node's body lines as HTML5 markup. */
@@ -196,7 +238,9 @@ static void export_builtin_html_body(FILE *f, const ExportDocList *docs, size_t 
 	ExportRefTable refs;
 	export_ref_table_collect(&refs, buf, body_start);
 
-	HtmlBlockState blk = HTML_BLK_NONE;
+	HtmlBlockCtx ctx;
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.blk = HTML_BLK_NONE;
 	bool in_code = false;
 	bool code_tag_open = false;
 	char lang[32] = {0};
@@ -212,7 +256,7 @@ static void export_builtin_html_body(FILE *f, const ExportDocList *docs, size_t 
 
 		/* Code fence transitions */
 		if (pl.is_code_block && pl.span_count > 0 && pl.spans[0].type == MD_CODE_FENCE) {
-			html_close_block(f, &blk);
+			html_close_block(f, &ctx);
 			if (!was_in_code && in_code) {
 				if (lang[0]) {
 					fputs("<pre><code class=\"language-", f);
@@ -238,13 +282,13 @@ static void export_builtin_html_body(FILE *f, const ExportDocList *docs, size_t 
 		}
 
 		if (len == 0 || pl.is_link_ref_def) {
-			if (len == 0) html_close_block(f, &blk);
+			if (len == 0) html_close_block(f, &ctx);
 			md_parsed_line_free(&pl);
 			continue;
 		}
 
 		if (pl.header_level > 0) {
-			html_close_block(f, &blk);
+			html_close_block(f, &ctx);
 			char htxt[256];
 			size_t hpos = 0;
 			for (size_t s = 0; s < pl.span_count; ++s) {
@@ -265,10 +309,10 @@ static void export_builtin_html_body(FILE *f, const ExportDocList *docs, size_t 
 			html_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
 			fprintf(f, "</h%d>\n", pl.header_level);
 		} else if (pl.is_hrule) {
-			html_close_block(f, &blk);
+			html_close_block(f, &ctx);
 			fputs("<hr>\n", f);
 		} else if (pl.is_footnote_def) {
-			html_close_block(f, &blk);
+			html_close_block(f, &ctx);
 			const char *raw_fn = "";
 			size_t id_len = 0;
 			if (pl.span_count > 0) {
@@ -282,10 +326,10 @@ static void export_builtin_html_body(FILE *f, const ExportDocList *docs, size_t 
 			html_write_spans(f, raw, &pl, 1, pl.span_count, docs, doc_idx, &refs);
 			fputs("</div>\n", f);
 		} else if (pl.is_blockquote) {
-			if (blk != HTML_BLK_QUOTE) {
-				html_close_block(f, &blk);
+			if (ctx.blk != HTML_BLK_QUOTE) {
+				html_close_block(f, &ctx);
 				fputs("<blockquote>\n", f);
-				blk = HTML_BLK_QUOTE;
+				ctx.blk = HTML_BLK_QUOTE;
 			}
 			fputs("  <p>", f);
 			html_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
@@ -293,13 +337,42 @@ static void export_builtin_html_body(FILE *f, const ExportDocList *docs, size_t 
 		} else if (pl.is_list_item) {
 			HtmlBlockState want = pl.is_task ? HTML_BLK_TASK
 											 : (is_ordered_bullet(raw, len) ? HTML_BLK_OL : HTML_BLK_UL);
-			if (blk != want) {
-				html_close_block(f, &blk);
-				if (want == HTML_BLK_TASK) fputs("<ul class=\"task-list\">\n", f);
-				else if (want == HTML_BLK_OL) fputs("<ol>\n", f);
-				else fputs("<ul>\n", f);
-				blk = want;
+			if (ctx.depth == 0) {
+				html_close_block(f, &ctx);
+				html_open_list_tag(f, want);
+				ctx.stack[0].type = want;
+				ctx.stack[0].indent = pl.list_indent;
+				ctx.depth = 1;
+				ctx.blk = want;
+			} else if (pl.list_indent > ctx.stack[ctx.depth - 1].indent && ctx.depth < HTML_LIST_MAX_DEPTH) {
+				/* Open nested sublist inside currently open <li> */
+				fputc('\n', f);
+				html_open_list_tag(f, want);
+				ctx.stack[ctx.depth].type = want;
+				ctx.stack[ctx.depth].indent = pl.list_indent;
+				ctx.depth++;
+				ctx.li_open = false;
+				ctx.blk = want;
+			} else {
+				/* Close current <li>, pop any deeper nested lists */
+				if (ctx.li_open) {
+					fputs("</li>\n", f);
+					ctx.li_open = false;
+				}
+				while (ctx.depth > 1 && pl.list_indent < ctx.stack[ctx.depth - 1].indent) {
+					html_close_list_tag(f, ctx.stack[ctx.depth - 1].type);
+					ctx.depth--;
+					fputs("</li>\n", f);
+				}
+				/* If list type changed at the same level, switch list container */
+				if (ctx.stack[ctx.depth - 1].type != want) {
+					html_close_list_tag(f, ctx.stack[ctx.depth - 1].type);
+					html_open_list_tag(f, want);
+					ctx.stack[ctx.depth - 1].type = want;
+				}
+				ctx.blk = want;
 			}
+
 			if (pl.is_task) {
 				fprintf(f, "  <li><input type=\"checkbox\" disabled%s> ",
 						pl.task_checked ? " checked" : "");
@@ -307,17 +380,17 @@ static void export_builtin_html_body(FILE *f, const ExportDocList *docs, size_t 
 				fputs("  <li>", f);
 			}
 			html_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
-			fputs("</li>\n", f);
+			ctx.li_open = true;
 		} else if (pl.is_table_row) {
 			if (is_table_sep_row(raw, len)) {
 				md_parsed_line_free(&pl);
 				continue;
 			}
 			bool is_hdr = false;
-			if (blk != HTML_BLK_TABLE) {
-				html_close_block(f, &blk);
+			if (ctx.blk != HTML_BLK_TABLE) {
+				html_close_block(f, &ctx);
 				fputs("<table>\n", f);
-				blk = HTML_BLK_TABLE;
+				ctx.blk = HTML_BLK_TABLE;
 				if (r + 1 < nlines &&
 					is_table_sep_row(buffer_line(buf, r + 1), buffer_line_len(buf, r + 1))) {
 					is_hdr = true;
@@ -339,21 +412,34 @@ static void export_builtin_html_body(FILE *f, const ExportDocList *docs, size_t 
 			fputs("</tr>\n", f);
 			if (is_hdr) fputs("</thead>\n<tbody>\n", f);
 		} else {
-			if (blk != HTML_BLK_PARA) {
-				html_close_block(f, &blk);
-				fputs("<p>", f);
-				blk = HTML_BLK_PARA;
-			} else {
+			if (ctx.depth > 0 && ctx.li_open && (raw[0] == ' ' || raw[0] == '\t')) {
+				/* Continuation line of an open list item */
 				fputc(' ', f);
+				size_t lead = 0;
+				while (lead < len && (raw[lead] == ' ' || raw[lead] == '\t')) lead++;
+				size_t first_s = 0;
+				while (first_s < pl.span_count && pl.spans[first_s].end <= lead) first_s++;
+				if (first_s < pl.span_count && pl.spans[first_s].start < lead) {
+					pl.spans[first_s].start = lead;
+				}
+				html_write_spans(f, raw, &pl, first_s, pl.span_count, docs, doc_idx, &refs);
+			} else {
+				if (ctx.blk != HTML_BLK_PARA) {
+					html_close_block(f, &ctx);
+					fputs("<p>", f);
+					ctx.blk = HTML_BLK_PARA;
+				} else {
+					fputc(' ', f);
+				}
+				html_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
 			}
-			html_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
 		}
 
 		md_parsed_line_free(&pl);
 	}
 
 	if (code_tag_open) fputs("</code></pre>\n", f);
-	html_close_block(f, &blk);
+	html_close_block(f, &ctx);
 	export_ref_table_free(&refs);
 }
 
@@ -385,6 +471,9 @@ bool export_builtin_html(const ExportDocList *docs, const char *out_path,
 		  "    code { background: #f4f4f6; padding: 0.15rem 0.35rem; border-radius: 4px; font-family: monospace; }\n"
 		  "    pre code { background: none; padding: 0; }\n"
 		  "    blockquote { border-left: 4px solid #4a90d9; margin: 1rem 0; padding: 0.25rem 1rem; color: #555; }\n"
+		  "    ul, ol { padding-left: 1.5rem; }\n"
+		  "    ul ul, ol ol, ul ol, ol ul { margin-top: 0.25rem; margin-bottom: 0.25rem; }\n"
+		  "    li { margin: 0.2rem 0; }\n"
 		  "    table { border-collapse: collapse; margin: 1rem 0; width: 100%; }\n"
 		  "    th, td { border: 1px solid #ccc; padding: 0.45rem 0.75rem; text-align: left; }\n"
 		  "    th { background: #f4f4f6; }\n"

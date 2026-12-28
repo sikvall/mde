@@ -4947,6 +4947,208 @@ static void test_background_reload_and_cursor_preservation(void)
 	rmdir(tmpdir);
 }
 
+/** @brief Helper to flatten a RenderedLine's chunks into a NUL-terminated buffer. */
+static void flatten_rendered_line(const RenderedLine *rl, char *out, size_t cap)
+{
+	if (!out || cap == 0) return;
+	size_t pos = 0;
+	if (rl) {
+		for (size_t c = 0; c < rl->chunk_count && pos + 1 < cap; ++c) {
+			size_t n = rl->chunks[c].text_len;
+			if (pos + n >= cap) n = cap - 1 - pos;
+			memcpy(out + pos, rl->chunks[c].text, n);
+			pos += n;
+		}
+	}
+	out[pos] = '\0';
+}
+
+/** @brief Verify bullet/ordered/task list parsing, preview formatting, soft-wrap hang, smart enter, and nested exports. */
+static void test_list_formatting_improvements(void)
+{
+	printf("--- Testing Bullet & List Formatting Improvements ---\n");
+
+	/* 1. Tab-indented & tab-separated list detection */
+	bool in_code = false;
+	char lang[32] = {0};
+	MdParsedLine pl;
+
+	const char *tab_item = "\t-\tTabbed bullet";
+	md_parse_line(tab_item, strlen(tab_item), &in_code, lang, sizeof(lang), &pl);
+	TEST_ASSERT(pl.is_list_item, "Tab-indented and tab-separated bullet detected");
+	TEST_ASSERT(pl.list_indent == 4, "Leading tab counts as 4-space list_indent");
+	md_parsed_line_free(&pl);
+
+	size_t pref = 0;
+	char bul[16] = {0};
+	bool is_t = false, t_chk = false;
+	TEST_ASSERT(md_detect_list("1)\tParen ordered", 16, &pref, bul, sizeof(bul), &is_t, &t_chk),
+				"Tab-separated paren ordered list detected");
+	TEST_ASSERT(pref == 3 && strcmp(bul, "1) ") == 0,
+				"Paren ordered list preserves ')' delimiter and consumes tab");
+
+	/* 2. Preview rendering: unified alignment, task single-space, 4-level bullets, continuation lines */
+	Buffer buf;
+	buffer_init(&buf);
+	const char *md_lines[] = {
+		"- Top bullet",
+		"  continuation line",
+		"  - Level two",
+		"    * Level three",
+		"      + Level four",
+		"1. First ordered",
+		"  2) Nested ordered",
+		"- [ ] Open task",
+		"  - [x] Nested done"
+	};
+	for (size_t i = 0; i < sizeof(md_lines) / sizeof(md_lines[0]); ++i) {
+		if (i > 0) buffer_split_line(&buf, i - 1, buffer_line_len(&buf, i - 1), 0);
+		buffer_replace_line(&buf, i, md_lines[i], strlen(md_lines[i]), 0);
+	}
+
+	RenderedDoc doc;
+	rendered_doc_init(&doc);
+	render_document(&buf, 80, &doc);
+	TEST_ASSERT(doc.count == 9, "Rendered all 9 list lines");
+
+	char flat[256];
+	flatten_rendered_line(&doc.lines[0], flat, sizeof(flat));
+	TEST_ASSERT(strcmp(flat, "  • Top bullet") == 0, "Top unordered bullet renders cleanly");
+
+	flatten_rendered_line(&doc.lines[1], flat, sizeof(flat));
+	TEST_ASSERT(strcmp(flat, "    continuation line") == 0,
+				"Hard-wrapped list continuation aligns under bullet text column");
+
+	flatten_rendered_line(&doc.lines[2], flat, sizeof(flat));
+	TEST_ASSERT(strcmp(flat, "    ◦ Level two") == 0, "Level 2 bullet renders with ◦");
+
+	flatten_rendered_line(&doc.lines[3], flat, sizeof(flat));
+	TEST_ASSERT(strcmp(flat, "      ▪ Level three") == 0, "Level 3 bullet renders with ▪");
+
+	flatten_rendered_line(&doc.lines[4], flat, sizeof(flat));
+	TEST_ASSERT(strcmp(flat, "        ‣ Level four") == 0, "Level 4 bullet renders with ‣");
+
+	flatten_rendered_line(&doc.lines[5], flat, sizeof(flat));
+	TEST_ASSERT(strcmp(flat, "  1. First ordered") == 0, "Top ordered list aligns with unordered padding");
+
+	flatten_rendered_line(&doc.lines[6], flat, sizeof(flat));
+	TEST_ASSERT(strcmp(flat, "    2) Nested ordered") == 0, "Nested paren ordered list renders cleanly");
+
+	flatten_rendered_line(&doc.lines[7], flat, sizeof(flat));
+	TEST_ASSERT(strcmp(flat, "  ☐ Open task") == 0, "Unchecked task renders with single space (no extra gap)");
+
+	flatten_rendered_line(&doc.lines[8], flat, sizeof(flat));
+	TEST_ASSERT(strcmp(flat, "    ☑ Nested done") == 0, "Nested checked task aligns with nested bullets");
+
+	int vcol_ord = renderer_get_cursor_vcol(&buf, &doc, 6, 5);
+	TEST_ASSERT(vcol_ord == 7, "renderer_get_cursor_vcol computes exact column for nested ordered list");
+	int vcol_tsk = renderer_get_cursor_vcol(&buf, &doc, 7, 6);
+	TEST_ASSERT(vcol_tsk == 4, "renderer_get_cursor_vcol computes exact column for task item text start");
+
+	rendered_doc_free(&doc);
+	buffer_free(&buf);
+
+	/* 3. Smart Enter preserves bullet marker on tasks and ')' on ordered lists */
+	Editor ed;
+	editor_init(&ed, NULL);
+	buffer_replace_line(&ed.buffer, 0, "* [x] Finished item", 19, 0);
+	ed.cursor_row = 0;
+	ed.cursor_col = 19;
+	editor_smart_enter(&ed);
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 1), "* [ ] ") == 0,
+				"Smart Enter preserves '*' bullet on task list continuation");
+
+	buffer_replace_line(&ed.buffer, 0, "1) First paren item", 19, 0);
+	ed.cursor_row = 0;
+	ed.cursor_col = 19;
+	editor_smart_enter(&ed);
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 1), "2) ") == 0,
+				"Smart Enter increments ordered list preserving ')' delimiter");
+
+	/* 4. Soft-wrap hanging indentation for bullet lists & blockquotes */
+	ed.wrap_mode = WRAP_MODE_SOFT;
+	buffer_replace_line(&ed.buffer, 0, "  - abcdefghijkl", 16, 0);
+	int hang = editor_soft_wrap_hang_indent(&ed, 0, 12);
+	TEST_ASSERT(hang == 4, "Soft-wrap hang indent for '  - ' is 4 columns");
+	int sl = -1, sc = -1;
+	editor_soft_wrap_locate(&ed, 0, 12, 12, &sl, &sc);
+	TEST_ASSERT(sl == 1 && sc == 4,
+				"Soft-wrap continuation starts at hanging indent col 4");
+	size_t bback = editor_soft_wrap_col_to_byte(&ed, 0, 1, 4, 12);
+	TEST_ASSERT(bback == 12, "editor_soft_wrap_col_to_byte maps hanging indent col back to byte 12");
+
+	editor_free(&ed);
+
+	/* 5. Nested lists & continuation lines in HTML, LaTeX, and Man exports */
+	char tmpdir[] = "/tmp/mde_list_exp_XXXXXX";
+	TEST_ASSERT(mkdtemp(tmpdir) != NULL, "Created temp dir for nested list export tests");
+
+	Buffer exp_buf;
+	buffer_init(&exp_buf);
+	const char *nested_md[] = {
+		"- Parent one",
+		"  wrapped continuation",
+		"  - Child A",
+		"  - Child B",
+		"    1. Grandchild 1",
+		"- Parent two"
+	};
+	for (size_t i = 0; i < sizeof(nested_md) / sizeof(nested_md[0]); ++i) {
+		if (i > 0) buffer_split_line(&exp_buf, i - 1, buffer_line_len(&exp_buf, i - 1), 0);
+		buffer_replace_line(&exp_buf, i, nested_md[i], strlen(nested_md[i]), 0);
+	}
+
+	char html_path[512], tex_path[512], man_path[512], eng[64], err[256];
+	snprintf(html_path, sizeof(html_path), "%s/lists.html", tmpdir);
+	snprintf(tex_path, sizeof(tex_path), "%s/lists.tex", tmpdir);
+	snprintf(man_path, sizeof(man_path), "%s/lists.1", tmpdir);
+
+	TEST_ASSERT(export_document(&exp_buf, EXPORT_HTML, html_path, EXPORT_ENGINE_BUILTIN,
+								eng, sizeof(eng), err, sizeof(err)),
+				"HTML export of nested list succeeded");
+	char *html = read_entire_file(html_path);
+	TEST_ASSERT(html != NULL, "Read exported nested HTML");
+	if (html) {
+		TEST_ASSERT(strstr(html, "<li>Parent one wrapped continuation\n<ul>\n") != NULL,
+					"HTML joins continuation line and nests <ul> inside parent <li>");
+		TEST_ASSERT(strstr(html, "<ol>\n  <li>Grandchild 1</li>\n</ol>\n</li>\n</ul>\n</li>\n  <li>Parent two</li>") != NULL,
+					"HTML properly nests <ol> inside <ul> and closes back to outer list");
+		free(html);
+	}
+
+	TEST_ASSERT(export_document(&exp_buf, EXPORT_LATEX, tex_path, EXPORT_ENGINE_BUILTIN,
+								eng, sizeof(eng), err, sizeof(err)),
+				"LaTeX export of nested list succeeded");
+	char *tex = read_entire_file(tex_path);
+	TEST_ASSERT(tex != NULL, "Read exported nested LaTeX");
+	if (tex) {
+		TEST_ASSERT(strstr(tex, "\\begin{itemize}\n  \\item Parent one\n  wrapped continuation\n\\begin{itemize}\n") != NULL,
+					"LaTeX nests itemize and preserves continuation line");
+		TEST_ASSERT(strstr(tex, "\\begin{enumerate}\n  \\item Grandchild 1\n\\end{enumerate}\n\\end{itemize}\n  \\item Parent two\n\\end{itemize}") != NULL,
+					"LaTeX properly nests enumerate inside itemize");
+		free(tex);
+	}
+
+	TEST_ASSERT(export_document(&exp_buf, EXPORT_MAN, man_path, EXPORT_ENGINE_BUILTIN,
+								eng, sizeof(eng), err, sizeof(err)),
+				"Man export of nested list succeeded");
+	char *man = read_entire_file(man_path);
+	TEST_ASSERT(man != NULL, "Read exported nested Man page");
+	if (man) {
+		TEST_ASSERT(strstr(man, ".RS 4\n.IP \\(bu 2\nChild A\n") != NULL,
+					"Man indents nested unordered list with .RS 4");
+		TEST_ASSERT(strstr(man, ".RS 4\n.IP \"1.\" 4\nGrandchild 1\n.RE\n.RE\n.IP \\(bu 2\nParent two\n") != NULL,
+					"Man nests ordered list and unwinds .RE cleanly");
+		free(man);
+	}
+
+	buffer_free(&exp_buf);
+	unlink(html_path);
+	unlink(tex_path);
+	unlink(man_path);
+	rmdir(tmpdir);
+}
+
 int main(void)
 {
 	setlocale(LC_ALL, "");
@@ -4995,6 +5197,7 @@ int main(void)
 	test_ux_themes_syntax_and_links();
 	test_plan_p1_p2_p3();
 	test_background_reload_and_cursor_preservation();
+	test_list_formatting_improvements();
 
 	printf("==========================================\n");
 	printf("Test Results: %d / %d tests passed (%.1f%%)\n",

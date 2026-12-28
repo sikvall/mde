@@ -228,6 +228,7 @@ static void draw_editor_pane(Editor *ed, int start_col, int width, int start_row
 
 				int cur_subline = 0;
 				int cur_sub_col = 0;
+				int hang = editor_soft_wrap_hang_indent(ed, row_idx, content_w);
 				bool drew_gutter = false;
 
 				if (start_subline == 0) {
@@ -259,7 +260,8 @@ static void draw_editor_pane(Editor *ed, int start_col, int width, int start_row
 						int ch_w = utf8_visual_width_range_tabs(raw, byte_pos, byte_pos + ch_len,
 																cur_sub_col, ed->tab_size);
 
-						if (cur_sub_col > 0 && cur_sub_col + ch_w > content_w) {
+						int min_col = (cur_subline == 0) ? 0 : hang;
+						if (cur_sub_col > min_col && cur_sub_col + ch_w > content_w) {
 							if (cur_subline >= start_subline) {
 								int pad_x = start_col + gutter_w + cur_sub_col;
 								while (pad_x < start_col + width) {
@@ -271,10 +273,11 @@ static void draw_editor_pane(Editor *ed, int start_col, int width, int start_row
 								}
 							}
 							cur_subline++;
-							cur_sub_col = 0;
+							cur_sub_col = hang;
 							ch_w = utf8_visual_width_range_tabs(raw, byte_pos, byte_pos + ch_len,
-																0, ed->tab_size);
+																hang, ed->tab_size);
 							if (cur_subline >= start_subline) {
+								attroff(a);
 								if (!drew_gutter) {
 									if (is_cur_row) {
 										attron(COLOR_PAIR(CP_GUTTER_MARKER) | A_BOLD);
@@ -295,6 +298,9 @@ static void draw_editor_pane(Editor *ed, int start_col, int width, int start_row
 								attron(COLOR_PAIR(CP_DIVIDER));
 								mvaddstr(screen_y, start_col + gutter_w - 2, "│ ");
 								attroff(COLOR_PAIR(CP_DIVIDER));
+								for (int hx = 0; hx < hang && start_col + gutter_w + hx < start_col + width; ++hx) {
+									mvaddch(screen_y, start_col + gutter_w + hx, ' ');
+								}
 								attron(a);
 							}
 						}

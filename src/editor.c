@@ -351,6 +351,32 @@ int editor_get_content_width(const Editor *ed)
 	return content_w > 0 ? content_w : 1;
 }
 
+/** @brief Compute visual hanging indent columns for soft-wrapped list/blockquote lines. */
+int editor_soft_wrap_hang_indent(const Editor *ed, size_t row, int content_w)
+{
+	if (!ed || row >= buffer_line_count(&ed->buffer) || content_w < 8) return 0;
+	const char *line = buffer_line(&ed->buffer, row);
+	size_t len = buffer_line_len(&ed->buffer, row);
+	if (len == 0) return 0;
+
+	size_t indent = 0;
+	while (indent < len && (line[indent] == ' ' || line[indent] == '\t')) indent++;
+	if (indent >= len) return 0;
+
+	int hang = 0;
+	size_t list_pref = 0;
+	if (line[indent] == '>') {
+		size_t bq = indent;
+		while (bq < len && (line[bq] == '>' || line[bq] == ' ')) bq++;
+		hang = utf8_visual_width_range_tabs(line, 0, bq, 0, ed->tab_size);
+	} else if (md_detect_list(line, len, &list_pref, NULL, 0, NULL, NULL) && list_pref > indent) {
+		hang = utf8_visual_width_range_tabs(line, 0, list_pref, 0, ed->tab_size);
+	}
+
+	if (hang <= 0 || hang > content_w - 4) return 0;
+	return hang;
+}
+
 /** @brief Count total wrapped visual rows occupied by buffer row at content_w. */
 int editor_line_visual_rows(const Editor *ed, size_t row, int content_w)
 {
@@ -359,6 +385,7 @@ int editor_line_visual_rows(const Editor *ed, size_t row, int content_w)
 	const char *line = buffer_line(&ed->buffer, row);
 	size_t len = buffer_line_len(&ed->buffer, row);
 	int tab_size = ed->tab_size;
+	int hang = editor_soft_wrap_hang_indent(ed, row, content_w);
 	int subline = 0;
 	int sub_col = 0;
 	size_t byte_pos = 0;
@@ -366,10 +393,11 @@ int editor_line_visual_rows(const Editor *ed, size_t row, int content_w)
 		size_t ch_len = utf8_char_len((unsigned char)line[byte_pos]);
 		if (byte_pos + ch_len > len) ch_len = len - byte_pos;
 		int ch_w = utf8_visual_width_range_tabs(line, byte_pos, byte_pos + ch_len, sub_col, tab_size);
-		if (sub_col > 0 && sub_col + ch_w > content_w) {
+		int min_col = (subline == 0) ? 0 : hang;
+		if (sub_col > min_col && sub_col + ch_w > content_w) {
 			subline++;
-			sub_col = 0;
-			ch_w = utf8_visual_width_range_tabs(line, byte_pos, byte_pos + ch_len, 0, tab_size);
+			sub_col = hang;
+			ch_w = utf8_visual_width_range_tabs(line, byte_pos, byte_pos + ch_len, hang, tab_size);
 		}
 		sub_col += ch_w;
 		byte_pos += ch_len;
@@ -389,26 +417,28 @@ void editor_soft_wrap_locate(const Editor *ed, size_t row, size_t byte_col,
 		size_t len = buffer_line_len(&ed->buffer, row);
 		if (byte_col > len) byte_col = len;
 		int tab_size = ed->tab_size;
+		int hang = editor_soft_wrap_hang_indent(ed, row, content_w);
 		size_t byte_pos = 0;
 		while (byte_pos < byte_col) {
 			size_t ch_len = utf8_char_len((unsigned char)line[byte_pos]);
 			if (byte_pos + ch_len > len) ch_len = len - byte_pos;
 			int ch_w = utf8_visual_width_range_tabs(line, byte_pos, byte_pos + ch_len, sub_col, tab_size);
-			if (sub_col > 0 && sub_col + ch_w > content_w) {
+			int min_col = (subline == 0) ? 0 : hang;
+			if (sub_col > min_col && sub_col + ch_w > content_w) {
 				subline++;
-				sub_col = 0;
-				ch_w = utf8_visual_width_range_tabs(line, byte_pos, byte_pos + ch_len, 0, tab_size);
+				sub_col = hang;
+				ch_w = utf8_visual_width_range_tabs(line, byte_pos, byte_pos + ch_len, hang, tab_size);
 			}
 			sub_col += ch_w;
 			byte_pos += ch_len;
 		}
-		if (byte_col < len && sub_col > 0) {
+		if (byte_col < len && sub_col > ((subline == 0) ? 0 : hang)) {
 			size_t ch_len = utf8_char_len((unsigned char)line[byte_col]);
 			if (byte_col + ch_len > len) ch_len = len - byte_col;
 			int ch_w = utf8_visual_width_range_tabs(line, byte_col, byte_col + ch_len, sub_col, tab_size);
 			if (sub_col + ch_w > content_w) {
 				subline++;
-				sub_col = 0;
+				sub_col = hang;
 			}
 		}
 	}
@@ -428,6 +458,7 @@ size_t editor_soft_wrap_col_to_byte(const Editor *ed, size_t row,
 	const char *line = buffer_line(&ed->buffer, row);
 	size_t len = buffer_line_len(&ed->buffer, row);
 	int tab_size = ed->tab_size;
+	int hang = editor_soft_wrap_hang_indent(ed, row, content_w);
 
 	int subline = 0;
 	int sub_col = 0;
@@ -439,17 +470,18 @@ size_t editor_soft_wrap_col_to_byte(const Editor *ed, size_t row,
 		size_t ch_len = utf8_char_len((unsigned char)line[byte_pos]);
 		if (byte_pos + ch_len > len) ch_len = len - byte_pos;
 		int ch_w = utf8_visual_width_range_tabs(line, byte_pos, byte_pos + ch_len, sub_col, tab_size);
-		if (sub_col > 0 && sub_col + ch_w > content_w) {
+		int min_col = (subline == 0) ? 0 : hang;
+		if (sub_col > min_col && sub_col + ch_w > content_w) {
 			if (subline == target_subline) {
 				return saw_target ? last_char_on_target : byte_pos;
 			}
 			subline++;
-			sub_col = 0;
+			sub_col = hang;
 			if (subline == target_subline) {
 				saw_target = true;
 				last_char_on_target = byte_pos;
 			}
-			ch_w = utf8_visual_width_range_tabs(line, byte_pos, byte_pos + ch_len, 0, tab_size);
+			ch_w = utf8_visual_width_range_tabs(line, byte_pos, byte_pos + ch_len, hang, tab_size);
 		}
 		if (subline == target_subline) {
 			if (sub_col >= target_sub_col || sub_col + ch_w > target_sub_col) {
@@ -1870,10 +1902,18 @@ void editor_smart_enter(Editor *ed)
 		next_prefix[indent] = '\0';
 
 		if (is_task) {
-			snprintf(next_prefix + indent, np_cap - indent, "- [ ] ");
+			char bchar = (bullet[0] == '-' || bullet[0] == '*' || bullet[0] == '+') ? bullet[0] : '-';
+			snprintf(next_prefix + indent, np_cap - indent, "%c [ ] ", bchar);
 		} else if (isdigit((unsigned char)bullet[0])) {
 			int num = atoi(bullet);
-			snprintf(next_prefix + indent, np_cap - indent, "%d. ", num + 1);
+			char delim = '.';
+			for (size_t k = 0; bullet[k]; ++k) {
+				if (bullet[k] == '.' || bullet[k] == ')') {
+					delim = bullet[k];
+					break;
+				}
+			}
+			snprintf(next_prefix + indent, np_cap - indent, "%d%c ", num + 1, delim);
 		} else {
 			snprintf(next_prefix + indent, np_cap - indent, "%s", bullet);
 		}

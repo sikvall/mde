@@ -631,6 +631,9 @@ size_t editor_replace_all(Editor *ed, const char *query, const char *replacement
 /** @brief Return visible text column width of the editor pane (excluding gutter). */
 int editor_get_content_width(const Editor *ed);
 
+/** @brief Compute visual hanging indent columns for soft-wrapped list/blockquote lines. */
+int editor_soft_wrap_hang_indent(const Editor *ed, size_t row, int content_w);
+
 /** @brief Count total wrapped visual rows occupied by buffer row at content_w. */
 int editor_line_visual_rows(const Editor *ed, size_t row, int content_w);
 

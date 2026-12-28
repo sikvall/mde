@@ -254,10 +254,24 @@ typedef enum {
 	MAN_BLK_NONE, MAN_BLK_PARA, MAN_BLK_UL, MAN_BLK_OL, MAN_BLK_QUOTE, MAN_BLK_TABLE
 } ManBlockState;
 
+#define MAN_LIST_MAX_DEPTH 16
+
+typedef struct {
+	ManBlockState blk;
+	size_t depth;
+	size_t indents[MAN_LIST_MAX_DEPTH];
+	size_t ol_nums[MAN_LIST_MAX_DEPTH];
+} ManBlockCtx;
+
 /** @brief Close the active man block state cleanly before transitioning. */
-static void man_close_block(FILE *f, ManBlockState *blk, size_t *ol_num)
+static void man_close_block(FILE *f, ManBlockCtx *ctx)
 {
-	switch (*blk) {
+	while (ctx->depth > 1) {
+		fputs(".RE\n", f);
+		ctx->depth--;
+	}
+	ctx->depth = 0;
+	switch (ctx->blk) {
 	case MAN_BLK_PARA:
 		fputc('\n', f);
 		break;
@@ -273,8 +287,7 @@ static void man_close_block(FILE *f, ManBlockState *blk, size_t *ol_num)
 	default:
 		break;
 	}
-	*blk = MAN_BLK_NONE;
-	if (ol_num) *ol_num = 0;
+	ctx->blk = MAN_BLK_NONE;
 }
 
 /** @brief Render a single document node as groff `man(7)` source. */
@@ -290,8 +303,9 @@ static void export_builtin_man_body(FILE *f, const ExportDocList *docs, size_t d
 	ExportRefTable refs;
 	export_ref_table_collect(&refs, buf, has_fm ? body_start : 0);
 
-	ManBlockState blk = MAN_BLK_NONE;
-	size_t ol_num = 0;
+	ManBlockCtx ctx;
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.blk = MAN_BLK_NONE;
 	bool in_code = false;
 	bool code_open = false;
 	char lang[32] = {0};
@@ -306,7 +320,7 @@ static void export_builtin_man_body(FILE *f, const ExportDocList *docs, size_t d
 		md_parse_line(raw, len, &in_code, lang, sizeof(lang), &pl);
 
 		if (pl.is_code_block && pl.span_count > 0 && pl.spans[0].type == MD_CODE_FENCE) {
-			man_close_block(f, &blk, &ol_num);
+			man_close_block(f, &ctx);
 			if (!was_in_code && in_code) {
 				fputs(".PP\n.RS 4\n.nf\n", f);
 				code_open = true;
@@ -327,13 +341,13 @@ static void export_builtin_man_body(FILE *f, const ExportDocList *docs, size_t d
 		}
 
 		if (len == 0 || pl.is_link_ref_def) {
-			if (len == 0) man_close_block(f, &blk, &ol_num);
+			if (len == 0) man_close_block(f, &ctx);
 			md_parsed_line_free(&pl);
 			continue;
 		}
 
 		if (pl.header_level > 0) {
-			man_close_block(f, &blk, &ol_num);
+			man_close_block(f, &ctx);
 			if (pl.header_level == 1) {
 				fputs(".SH \"", f);
 				man_write_heading_arg(f, raw, &pl, true);
@@ -349,10 +363,10 @@ static void export_builtin_man_body(FILE *f, const ExportDocList *docs, size_t d
 				fputs("\\fR\n", f);
 			}
 		} else if (pl.is_hrule) {
-			man_close_block(f, &blk, &ol_num);
+			man_close_block(f, &ctx);
 			fputs(".PP\n.sp 0.5\n", f);
 		} else if (pl.is_footnote_def) {
-			man_close_block(f, &blk, &ol_num);
+			man_close_block(f, &ctx);
 			const char *raw_fn = "";
 			size_t id_len = 0;
 			if (pl.span_count > 0) {
@@ -366,10 +380,10 @@ static void export_builtin_man_body(FILE *f, const ExportDocList *docs, size_t d
 			man_write_spans(f, raw, &pl, 1, pl.span_count, docs, doc_idx, &line_start, &refs);
 			fputc('\n', f);
 		} else if (pl.is_blockquote) {
-			if (blk != MAN_BLK_QUOTE) {
-				man_close_block(f, &blk, &ol_num);
+			if (ctx.blk != MAN_BLK_QUOTE) {
+				man_close_block(f, &ctx);
 				fputs(".PP\n.RS 4\n", f);
-				blk = MAN_BLK_QUOTE;
+				ctx.blk = MAN_BLK_QUOTE;
 			}
 			bool line_start = true;
 			man_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &line_start, &refs);
@@ -377,14 +391,32 @@ static void export_builtin_man_body(FILE *f, const ExportDocList *docs, size_t d
 		} else if (pl.is_list_item) {
 			ManBlockState want = (!pl.is_task && is_ordered_bullet(raw, len))
 									 ? MAN_BLK_OL : MAN_BLK_UL;
-			if (blk != want) {
-				man_close_block(f, &blk, &ol_num);
-				blk = want;
+			if (ctx.depth == 0) {
+				man_close_block(f, &ctx);
+				ctx.indents[0] = pl.list_indent;
+				ctx.ol_nums[0] = 0;
+				ctx.depth = 1;
+				ctx.blk = want;
+			} else if (pl.list_indent > ctx.indents[ctx.depth - 1] && ctx.depth < MAN_LIST_MAX_DEPTH) {
+				fputs(".RS 4\n", f);
+				ctx.indents[ctx.depth] = pl.list_indent;
+				ctx.ol_nums[ctx.depth] = 0;
+				ctx.depth++;
+				ctx.blk = want;
+			} else {
+				while (ctx.depth > 1 && pl.list_indent < ctx.indents[ctx.depth - 1]) {
+					fputs(".RE\n", f);
+					ctx.depth--;
+				}
+				if (ctx.blk != want) {
+					ctx.ol_nums[ctx.depth - 1] = 0;
+					ctx.blk = want;
+				}
 			}
 			size_t start_span = 0;
 			if (want == MAN_BLK_OL) {
-				ol_num++;
-				fprintf(f, ".IP \"%zu.\" 4\n", ol_num);
+				ctx.ol_nums[ctx.depth - 1]++;
+				fprintf(f, ".IP \"%zu.\" 4\n", ctx.ol_nums[ctx.depth - 1]);
 			} else {
 				fputs(".IP \\(bu 2\n", f);
 				if (pl.is_task) {
@@ -407,8 +439,8 @@ static void export_builtin_man_body(FILE *f, const ExportDocList *docs, size_t d
 				md_parsed_line_free(&pl);
 				continue;
 			}
-			if (blk != MAN_BLK_TABLE) {
-				man_close_block(f, &blk, &ol_num);
+			if (ctx.blk != MAN_BLK_TABLE) {
+				man_close_block(f, &ctx);
 				size_t ncols = count_table_cols(raw, len);
 				bool has_header = (r + 1 < nlines &&
 								   is_table_sep_row(buffer_line(buf, r + 1), buffer_line_len(buf, r + 1)));
@@ -421,7 +453,7 @@ static void export_builtin_man_body(FILE *f, const ExportDocList *docs, size_t d
 				for (size_t c = 0; c < ncols; ++c) {
 					fputs(c + 1 < ncols ? "l " : "l.\n", f);
 				}
-				blk = MAN_BLK_TABLE;
+				ctx.blk = MAN_BLK_TABLE;
 			}
 
 			size_t s = 0;
@@ -440,23 +472,36 @@ static void export_builtin_man_body(FILE *f, const ExportDocList *docs, size_t d
 			}
 			fputc('\n', f);
 		} else {
-			bool line_start = false;
-			if (blk != MAN_BLK_PARA) {
-				man_close_block(f, &blk, &ol_num);
-				fputs(".PP\n", f);
-				blk = MAN_BLK_PARA;
-				line_start = true;
+			if (ctx.depth > 0 && (raw[0] == ' ' || raw[0] == '\t')) {
+				size_t lead = 0;
+				while (lead < len && (raw[lead] == ' ' || raw[lead] == '\t')) lead++;
+				size_t first_s = 0;
+				while (first_s < pl.span_count && pl.spans[first_s].end <= lead) first_s++;
+				if (first_s < pl.span_count && pl.spans[first_s].start < lead) {
+					pl.spans[first_s].start = lead;
+				}
+				bool line_start = true;
+				man_write_spans(f, raw, &pl, first_s, pl.span_count, docs, doc_idx, &line_start, &refs);
+				fputc('\n', f);
 			} else {
-				fputc(' ', f);
+				bool line_start = false;
+				if (ctx.blk != MAN_BLK_PARA) {
+					man_close_block(f, &ctx);
+					fputs(".PP\n", f);
+					ctx.blk = MAN_BLK_PARA;
+					line_start = true;
+				} else {
+					fputc(' ', f);
+				}
+				man_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &line_start, &refs);
 			}
-			man_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &line_start, &refs);
 		}
 
 		md_parsed_line_free(&pl);
 	}
 
 	if (code_open) fputs(".fi\n.RE\n", f);
-	man_close_block(f, &blk, &ol_num);
+	man_close_block(f, &ctx);
 	export_ref_table_free(&refs);
 }
 

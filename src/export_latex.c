@@ -192,10 +192,33 @@ typedef enum {
 	LATEX_BLK_OL, LATEX_BLK_QUOTE, LATEX_BLK_TABLE
 } LatexBlockState;
 
-/** @brief Close the currently open LaTeX environment and reset state to LATEX_BLK_NONE. */
-static void latex_close_block(FILE *f, LatexBlockState *blk)
+#define LATEX_LIST_MAX_DEPTH 16
+
+typedef struct {
+	LatexBlockState type;
+	size_t indent;
+} LatexListLevel;
+
+typedef struct {
+	LatexBlockState blk;
+	LatexListLevel stack[LATEX_LIST_MAX_DEPTH];
+	size_t depth;
+} LatexBlockCtx;
+
+/** @brief Close the currently open LaTeX environment (including nested lists) and reset state. */
+static void latex_close_block(FILE *f, LatexBlockCtx *ctx)
 {
-	switch (*blk) {
+	if (ctx->depth > 0) {
+		while (ctx->depth > 0) {
+			LatexBlockState t = ctx->stack[ctx->depth - 1].type;
+			fputs(t == LATEX_BLK_OL ? "\\end{enumerate}\n" : "\\end{itemize}\n", f);
+			ctx->depth--;
+		}
+		fputc('\n', f);
+		ctx->blk = LATEX_BLK_NONE;
+		return;
+	}
+	switch (ctx->blk) {
 	case LATEX_BLK_PARA:  fputs("\n\n", f);                     break;
 	case LATEX_BLK_UL:    fputs("\\end{itemize}\n\n", f);       break;
 	case LATEX_BLK_OL:    fputs("\\end{enumerate}\n\n", f);     break;
@@ -204,7 +227,7 @@ static void latex_close_block(FILE *f, LatexBlockState *blk)
 	case LATEX_BLK_NONE:
 	default:              break;
 	}
-	*blk = LATEX_BLK_NONE;
+	ctx->blk = LATEX_BLK_NONE;
 }
 
 /** @brief Render a single document node's body lines inside a unified LaTeX document. */
@@ -220,7 +243,9 @@ static void export_builtin_latex_body(FILE *f, const ExportDocList *docs, size_t
 	ExportRefTable refs;
 	export_ref_table_collect(&refs, buf, body_start);
 
-	LatexBlockState blk = LATEX_BLK_NONE;
+	LatexBlockCtx ctx;
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.blk = LATEX_BLK_NONE;
 	bool in_code = false;
 	bool code_open = false;
 	char lang[32] = {0};
@@ -235,7 +260,7 @@ static void export_builtin_latex_body(FILE *f, const ExportDocList *docs, size_t
 		md_parse_line(raw, len, &in_code, lang, sizeof(lang), &pl);
 
 		if (pl.is_code_block && pl.span_count > 0 && pl.spans[0].type == MD_CODE_FENCE) {
-			latex_close_block(f, &blk);
+			latex_close_block(f, &ctx);
 			if (!was_in_code && in_code) {
 				fputs("\\begin{verbatim}\n", f);
 				code_open = true;
@@ -255,13 +280,13 @@ static void export_builtin_latex_body(FILE *f, const ExportDocList *docs, size_t
 		}
 
 		if (len == 0 || pl.is_link_ref_def) {
-			if (len == 0) latex_close_block(f, &blk);
+			if (len == 0) latex_close_block(f, &ctx);
 			md_parsed_line_free(&pl);
 			continue;
 		}
 
 		if (pl.header_level > 0) {
-			latex_close_block(f, &blk);
+			latex_close_block(f, &ctx);
 			const char *cmd = "\\section";
 			if (pl.header_level == 2) cmd = "\\subsection";
 			else if (pl.header_level == 3) cmd = "\\subsubsection";
@@ -272,10 +297,10 @@ static void export_builtin_latex_body(FILE *f, const ExportDocList *docs, size_t
 			latex_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs, fn_map);
 			fputs("}\n\n", f);
 		} else if (pl.is_hrule) {
-			latex_close_block(f, &blk);
+			latex_close_block(f, &ctx);
 			fputs("\\noindent\\rule{\\textwidth}{0.4pt}\n\n", f);
 		} else if (pl.is_footnote_def) {
-			latex_close_block(f, &blk);
+			latex_close_block(f, &ctx);
 			const char *raw_fn = "";
 			size_t id_len = 0;
 			if (pl.span_count > 0) {
@@ -286,20 +311,42 @@ static void export_builtin_latex_body(FILE *f, const ExportDocList *docs, size_t
 			latex_write_spans(f, raw, &pl, 1, pl.span_count, docs, doc_idx, &refs, fn_map);
 			fputs("}\n\n", f);
 		} else if (pl.is_blockquote) {
-			if (blk != LATEX_BLK_QUOTE) {
-				latex_close_block(f, &blk);
+			if (ctx.blk != LATEX_BLK_QUOTE) {
+				latex_close_block(f, &ctx);
 				fputs("\\begin{quote}\n", f);
-				blk = LATEX_BLK_QUOTE;
+				ctx.blk = LATEX_BLK_QUOTE;
 			}
 			latex_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs, fn_map);
 			fputs("\n", f);
 		} else if (pl.is_list_item) {
 			LatexBlockState want = (!pl.is_task && is_ordered_bullet(raw, len))
 									   ? LATEX_BLK_OL : LATEX_BLK_UL;
-			if (blk != want) {
-				latex_close_block(f, &blk);
+			if (ctx.depth == 0) {
+				latex_close_block(f, &ctx);
 				fputs(want == LATEX_BLK_OL ? "\\begin{enumerate}\n" : "\\begin{itemize}\n", f);
-				blk = want;
+				ctx.stack[0].type = want;
+				ctx.stack[0].indent = pl.list_indent;
+				ctx.depth = 1;
+				ctx.blk = want;
+			} else if (pl.list_indent > ctx.stack[ctx.depth - 1].indent && ctx.depth < LATEX_LIST_MAX_DEPTH) {
+				fputs(want == LATEX_BLK_OL ? "\\begin{enumerate}\n" : "\\begin{itemize}\n", f);
+				ctx.stack[ctx.depth].type = want;
+				ctx.stack[ctx.depth].indent = pl.list_indent;
+				ctx.depth++;
+				ctx.blk = want;
+			} else {
+				while (ctx.depth > 1 && pl.list_indent < ctx.stack[ctx.depth - 1].indent) {
+					LatexBlockState t = ctx.stack[ctx.depth - 1].type;
+					fputs(t == LATEX_BLK_OL ? "\\end{enumerate}\n" : "\\end{itemize}\n", f);
+					ctx.depth--;
+				}
+				if (ctx.stack[ctx.depth - 1].type != want) {
+					LatexBlockState t = ctx.stack[ctx.depth - 1].type;
+					fputs(t == LATEX_BLK_OL ? "\\end{enumerate}\n" : "\\end{itemize}\n", f);
+					fputs(want == LATEX_BLK_OL ? "\\begin{enumerate}\n" : "\\begin{itemize}\n", f);
+					ctx.stack[ctx.depth - 1].type = want;
+				}
+				ctx.blk = want;
 			}
 			if (pl.is_task) {
 				fprintf(f, "  \\item[$%s$] ", pl.task_checked ? "\\boxtimes" : "\\square");
@@ -314,8 +361,8 @@ static void export_builtin_latex_body(FILE *f, const ExportDocList *docs, size_t
 				md_parsed_line_free(&pl);
 				continue;
 			}
-			if (blk != LATEX_BLK_TABLE) {
-				latex_close_block(f, &blk);
+			if (ctx.blk != LATEX_BLK_TABLE) {
+				latex_close_block(f, &ctx);
 				size_t ncols = count_table_cols(raw, len);
 				TableAlign aligns[64];
 				for (size_t c = 0; c < 64; ++c) aligns[c] = ALIGN_LEFT;
@@ -334,7 +381,7 @@ static void export_builtin_latex_body(FILE *f, const ExportDocList *docs, size_t
 					fprintf(f, "%c|", ac);
 				}
 				fputs("}\n\\hline\n", f);
-				blk = LATEX_BLK_TABLE;
+				ctx.blk = LATEX_BLK_TABLE;
 			}
 			size_t s = 0;
 			bool first_cell = true;
@@ -349,20 +396,33 @@ static void export_builtin_latex_body(FILE *f, const ExportDocList *docs, size_t
 			}
 			fputs(" \\\\\n", f);
 		} else {
-			if (blk != LATEX_BLK_PARA) {
-				latex_close_block(f, &blk);
-				blk = LATEX_BLK_PARA;
+			if (ctx.depth > 0 && (raw[0] == ' ' || raw[0] == '\t')) {
+				size_t lead = 0;
+				while (lead < len && (raw[lead] == ' ' || raw[lead] == '\t')) lead++;
+				size_t first_s = 0;
+				while (first_s < pl.span_count && pl.spans[first_s].end <= lead) first_s++;
+				if (first_s < pl.span_count && pl.spans[first_s].start < lead) {
+					pl.spans[first_s].start = lead;
+				}
+				fputs("  ", f);
+				latex_write_spans(f, raw, &pl, first_s, pl.span_count, docs, doc_idx, &refs, fn_map);
+				fputc('\n', f);
 			} else {
-				fputc(' ', f);
+				if (ctx.blk != LATEX_BLK_PARA) {
+					latex_close_block(f, &ctx);
+					ctx.blk = LATEX_BLK_PARA;
+				} else {
+					fputc(' ', f);
+				}
+				latex_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs, fn_map);
 			}
-			latex_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs, fn_map);
 		}
 
 		md_parsed_line_free(&pl);
 	}
 
 	if (code_open) fputs("\\end{verbatim}\n\n", f);
-	latex_close_block(f, &blk);
+	latex_close_block(f, &ctx);
 	export_ref_table_free(&refs);
 }
 

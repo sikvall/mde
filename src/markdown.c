@@ -103,10 +103,10 @@ bool md_detect_list(const char *line, size_t len,
 
 	/* Check unordered bullet: '-', '*', '+' */
 	if ((line[indent] == '-' || line[indent] == '*' || line[indent] == '+') &&
-		(indent + 1 < len && isspace((unsigned char)line[indent + 1]))) {
+		(indent + 1 < len && (line[indent + 1] == ' ' || line[indent + 1] == '\t'))) {
 
 		size_t bullet_end = indent + 1;
-		while (bullet_end < len && line[bullet_end] == ' ') bullet_end++;
+		while (bullet_end < len && (line[bullet_end] == ' ' || line[bullet_end] == '\t')) bullet_end++;
 
 		/* Check for task checkbox: [ ] or [x] */
 		if (bullet_end + 3 <= len && line[bullet_end] == '[' && line[bullet_end + 2] == ']') {
@@ -116,10 +116,10 @@ bool md_detect_list(const char *line, size_t len,
 				if (out_task_checked) *out_task_checked = (check == 'x' || check == 'X');
 
 				size_t task_end = bullet_end + 3;
-				if (task_end < len && line[task_end] == ' ') task_end++;
+				if (task_end < len && (line[task_end] == ' ' || line[task_end] == '\t')) task_end++;
 				if (out_prefix_len) *out_prefix_len = task_end;
 				if (out_bullet && bullet_cap > 0) {
-					snprintf(out_bullet, bullet_cap, "%.*s", (int)(bullet_end - indent), line + indent);
+					snprintf(out_bullet, bullet_cap, "%c ", line[indent]);
 				}
 				return true;
 			}
@@ -134,21 +134,21 @@ bool md_detect_list(const char *line, size_t len,
 		return true;
 	}
 
-	/* Check ordered bullet: '1. ', '12. ' */
+	/* Check ordered bullet: '1. ', '12. ', '1) ' */
 	if (isdigit((unsigned char)line[indent])) {
 		size_t num_end = indent;
 		while (num_end < len && isdigit((unsigned char)line[num_end])) num_end++;
 		if (num_end < len && (line[num_end] == '.' || line[num_end] == ')') &&
-			num_end + 1 < len && isspace((unsigned char)line[num_end + 1])) {
+			num_end + 1 < len && (line[num_end + 1] == ' ' || line[num_end + 1] == '\t')) {
 
 			size_t prefix_end = num_end + 1;
-			while (prefix_end < len && line[prefix_end] == ' ') prefix_end++;
+			while (prefix_end < len && (line[prefix_end] == ' ' || line[prefix_end] == '\t')) prefix_end++;
 
 			if (out_is_task) *out_is_task = false;
 			if (out_task_checked) *out_task_checked = false;
 			if (out_prefix_len) *out_prefix_len = prefix_end;
 			if (out_bullet && bullet_cap > 0) {
-				snprintf(out_bullet, bullet_cap, "%.*s", (int)(prefix_end - indent), line + indent);
+				snprintf(out_bullet, bullet_cap, "%.*s ", (int)(num_end - indent + 1), line + indent);
 			}
 			return true;
 		}
@@ -1201,7 +1201,12 @@ void md_parse_line_state(const char *line, size_t len,
 	bool task_checked = false;
 	if (md_detect_list(line, len, &prefix_len, bullet, sizeof(bullet), &is_task, &task_checked)) {
 		out_line->is_list_item = true;
-		out_line->list_indent = indent;
+		size_t visual_indent = 0;
+		for (size_t k = 0; k < indent; ++k) {
+			if (line[k] == '\t') visual_indent += 4 - (visual_indent % 4);
+			else visual_indent++;
+		}
+		out_line->list_indent = visual_indent;
 		out_line->is_task = is_task;
 		out_line->task_checked = task_checked;
 
