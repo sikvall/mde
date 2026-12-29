@@ -189,7 +189,8 @@ static void latex_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 
 typedef enum {
 	LATEX_BLK_NONE, LATEX_BLK_PARA, LATEX_BLK_UL,
-	LATEX_BLK_OL, LATEX_BLK_QUOTE, LATEX_BLK_TABLE
+	LATEX_BLK_OL, LATEX_BLK_QUOTE, LATEX_BLK_TABLE,
+	LATEX_BLK_DL, LATEX_BLK_INDENT
 } LatexBlockState;
 
 #define LATEX_LIST_MAX_DEPTH 16
@@ -203,7 +204,19 @@ typedef struct {
 	LatexBlockState blk;
 	LatexListLevel stack[LATEX_LIST_MAX_DEPTH];
 	size_t depth;
+	size_t indent_depth;
+	bool indent_line_open;
+	bool dl_term_pending;
+	bool dl_has_def;
 } LatexBlockCtx;
+
+static void latex_open_indent_level(FILE *f)
+{
+	fputs("\\begin{list}{}"
+		  "{\\setlength{\\leftmargin}{2em}\\setlength{\\topsep}{0pt}"
+		  "\\setlength{\\partopsep}{0pt}\\setlength{\\parsep}{0pt}"
+		  "\\setlength{\\itemsep}{0pt}}\\item\\relax\n", f);
+}
 
 /** @brief Close the currently open LaTeX environment (including nested lists) and reset state. */
 static void latex_close_block(FILE *f, LatexBlockCtx *ctx)
@@ -224,6 +237,27 @@ static void latex_close_block(FILE *f, LatexBlockCtx *ctx)
 	case LATEX_BLK_OL:    fputs("\\end{enumerate}\n\n", f);     break;
 	case LATEX_BLK_QUOTE: fputs("\\end{quote}\n\n", f);         break;
 	case LATEX_BLK_TABLE: fputs("\\hline\n\\end{tabular}\n\n", f); break;
+	case LATEX_BLK_DL:
+		if (ctx->dl_term_pending) {
+			fputs("\\mbox{}\n", f);
+			ctx->dl_term_pending = false;
+		}
+		while (ctx->indent_depth > 0) {
+			fputs("\\end{list}\n", f);
+			ctx->indent_depth--;
+		}
+		ctx->indent_line_open = false;
+		ctx->dl_has_def = false;
+		fputs("\\end{description}\n\n", f);
+		break;
+	case LATEX_BLK_INDENT:
+		while (ctx->indent_depth > 0) {
+			fputs("\\end{list}\n", f);
+			ctx->indent_depth--;
+		}
+		ctx->indent_line_open = false;
+		fputc('\n', f);
+		break;
 	case LATEX_BLK_NONE:
 	default:              break;
 	}
@@ -318,6 +352,69 @@ static void export_builtin_latex_body(FILE *f, const ExportDocList *docs, size_t
 			}
 			latex_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs, fn_map);
 			fputs("\n", f);
+		} else if (pl.is_indent) {
+			if (ctx.blk == LATEX_BLK_DL) {
+				if (pl.indent_level == 1) {
+					while (ctx.indent_depth > 0) {
+						fputs("\\end{list}\n", f);
+						ctx.indent_depth--;
+					}
+					ctx.indent_line_open = false;
+					if (ctx.dl_term_pending) {
+						fputc(' ', f);
+						ctx.dl_term_pending = false;
+						ctx.dl_has_def = true;
+					} else {
+						fputs("  \\item[] ", f);
+					}
+					latex_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs, fn_map);
+					fputc('\n', f);
+				} else {
+					if (ctx.dl_term_pending) {
+						fputs("\\mbox{}\n", f);
+						ctx.dl_term_pending = false;
+						ctx.dl_has_def = true;
+					}
+					size_t want_sub = pl.indent_level - 1;
+					if (ctx.indent_depth == want_sub && ctx.indent_line_open) {
+						fputs("\\par\n", f);
+					}
+					while (ctx.indent_depth < want_sub) {
+						latex_open_indent_level(f);
+						ctx.indent_depth++;
+						ctx.indent_line_open = false;
+					}
+					while (ctx.indent_depth > want_sub) {
+						fputs("\\end{list}\n", f);
+						ctx.indent_depth--;
+						ctx.indent_line_open = false;
+					}
+					latex_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs, fn_map);
+					fputc('\n', f);
+					ctx.indent_line_open = true;
+				}
+			} else {
+				if (ctx.blk != LATEX_BLK_INDENT) {
+					latex_close_block(f, &ctx);
+					ctx.blk = LATEX_BLK_INDENT;
+				}
+				if (ctx.indent_depth == pl.indent_level && ctx.indent_line_open) {
+					fputs("\\par\n", f);
+				}
+				while (ctx.indent_depth < pl.indent_level) {
+					latex_open_indent_level(f);
+					ctx.indent_depth++;
+					ctx.indent_line_open = false;
+				}
+				while (ctx.indent_depth > pl.indent_level) {
+					fputs("\\end{list}\n", f);
+					ctx.indent_depth--;
+					ctx.indent_line_open = false;
+				}
+				latex_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs, fn_map);
+				fputc('\n', f);
+				ctx.indent_line_open = true;
+			}
 		} else if (pl.is_list_item) {
 			LatexBlockState want = (!pl.is_task && is_ordered_bullet(raw, len))
 									   ? LATEX_BLK_OL : LATEX_BLK_UL;
@@ -397,16 +494,36 @@ static void export_builtin_latex_body(FILE *f, const ExportDocList *docs, size_t
 			fputs(" \\\\\n", f);
 		} else {
 			if (ctx.depth > 0 && (raw[0] == ' ' || raw[0] == '\t')) {
-				size_t lead = 0;
-				while (lead < len && (raw[lead] == ' ' || raw[lead] == '\t')) lead++;
-				size_t first_s = 0;
-				while (first_s < pl.span_count && pl.spans[first_s].end <= lead) first_s++;
-				if (first_s < pl.span_count && pl.spans[first_s].start < lead) {
-					pl.spans[first_s].start = lead;
-				}
+				size_t first_s = export_trim_leading_ws_spans(raw, len, &pl);
 				fputs("  ", f);
 				latex_write_spans(f, raw, &pl, first_s, pl.span_count, docs, doc_idx, &refs, fn_map);
 				fputc('\n', f);
+			} else if ((raw[0] == ' ' || raw[0] == '\t') &&
+					   (ctx.blk == LATEX_BLK_INDENT || (ctx.blk == LATEX_BLK_DL && !ctx.dl_term_pending))) {
+				size_t first_s = export_trim_leading_ws_spans(raw, len, &pl);
+				fputs("  ", f);
+				latex_write_spans(f, raw, &pl, first_s, pl.span_count, docs, doc_idx, &refs, fn_map);
+				fputc('\n', f);
+			} else if (export_is_def_term_row(buf, r, nlines, was_in_code)) {
+				if (ctx.blk != LATEX_BLK_DL) {
+					latex_close_block(f, &ctx);
+					fputs("\\begin{description}\n", f);
+					ctx.blk = LATEX_BLK_DL;
+				} else {
+					while (ctx.indent_depth > 0) {
+						fputs("\\end{list}\n", f);
+						ctx.indent_depth--;
+					}
+					ctx.indent_line_open = false;
+					if (ctx.dl_term_pending) {
+						fputs("\\mbox{}\n", f);
+					}
+				}
+				fputs("  \\item[{", f);
+				latex_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs, fn_map);
+				fputs("}]", f);
+				ctx.dl_term_pending = true;
+				ctx.dl_has_def = false;
 			} else {
 				if (ctx.blk != LATEX_BLK_PARA) {
 					latex_close_block(f, &ctx);

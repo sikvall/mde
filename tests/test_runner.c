@@ -4927,14 +4927,14 @@ static void test_background_reload_and_cursor_preservation(void)
 	TEST_ASSERT(editor_has_unsaved_changes(&ed),
 		    "Keeping buffer preserves dirty flag");
 
-	write_test_file(fpath, "External version 2\n");
+	write_test_file(fpath, "External version 2 (updated)\n");
 	TEST_ASSERT(buffer_file_changed_on_disk(&ed.buffer),
 		    "Subsequent external change triggers detection again");
 	TEST_ASSERT(editor_reload(&ed, false),
 		    "Interactive reload on dirty buffer succeeds");
 	TEST_ASSERT(!editor_has_unsaved_changes(&ed),
 		    "Interactive reload clears dirty flag");
-	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 0), "External version 2") == 0,
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 0), "External version 2 (updated)") == 0,
 		    "Interactive reload loads newest disk content");
 	TEST_ASSERT(strstr(ed.status_msg, "Reloaded") != NULL,
 		    "Non-silent reload sets Reloaded status message");
@@ -5149,6 +5149,359 @@ static void test_list_formatting_improvements(void)
 	rmdir(tmpdir);
 }
 
+static const char *test_get_buf_line_cb(const void *ctx, size_t row, size_t *out_len)
+{
+	const Buffer *b = (const Buffer *)ctx;
+	if (out_len) *out_len = buffer_line_len(b, row);
+	return buffer_line(b, row);
+}
+
+/** @brief Verify ':' block indentation and definition lists across lexer, preview, editor, and all 5 exporters. */
+static void test_colon_indentation_and_deflists(void)
+{
+	printf("--- Testing Colon (':') Indentation & Definition Lists ---\n");
+
+	/* 1. Lexer & md_detect_colon_indent rules */
+	size_t pref = 0, lvl = 0;
+	char marker[32] = {0};
+
+	TEST_ASSERT(md_detect_colon_indent(": Single indent", 15, &pref, &lvl, marker, sizeof(marker)),
+				"Detects ': Single indent'");
+	TEST_ASSERT(pref == 2 && lvl == 1 && strcmp(marker, ": ") == 0,
+				"Single ':' reports prefix_len=2, level=1, marker=': '");
+
+	TEST_ASSERT(md_detect_colon_indent("::   Double indent", 18, &pref, &lvl, marker, sizeof(marker)),
+				"Detects '::   Double indent'");
+	TEST_ASSERT(pref == 5 && lvl == 2 && strcmp(marker, ":: ") == 0,
+				"Double '::' reports prefix_len=5, level=2, normalized marker=':: '");
+
+	TEST_ASSERT(md_detect_colon_indent(": : Spaced double", 17, &pref, &lvl, marker, sizeof(marker)),
+				"Detects ': : Spaced double'");
+	TEST_ASSERT(pref == 4 && lvl == 2 && strcmp(marker, ": : ") == 0,
+				"Spaced ': :' reports prefix_len=4, level=2, marker=': : '");
+
+	TEST_ASSERT(md_detect_colon_indent(":\tTabbed indent", 15, &pref, &lvl, marker, sizeof(marker)),
+				"Detects ':\\tTabbed indent'");
+	TEST_ASSERT(pref == 2 && lvl == 1 && strcmp(marker, ": ") == 0,
+				"Tab-separated ':' reports prefix_len=2, level=1");
+
+	TEST_ASSERT(md_detect_colon_indent(": :smile: emoji body", 20, &pref, &lvl, marker, sizeof(marker)),
+				"Detects level-1 ':' followed by ':smile:' content");
+	TEST_ASSERT(pref == 2 && lvl == 1,
+				"Does not consume ':smile:' without space as a second indent level");
+
+	TEST_ASSERT(!md_detect_colon_indent(":smile: at start", 16, &pref, &lvl, marker, sizeof(marker)),
+				"Rejects ':smile:' at line start (no space/tab after ':')");
+	TEST_ASSERT(!md_detect_colon_indent(":::note", 7, &pref, &lvl, marker, sizeof(marker)),
+				"Rejects ':::note' without horizontal whitespace");
+	TEST_ASSERT(!md_detect_colon_indent(":", 1, &pref, &lvl, marker, sizeof(marker)),
+				"Rejects bare ':' without space/tab");
+
+	MdFenceState fence;
+	memset(&fence, 0, sizeof(fence));
+	MdParsedLine pl;
+	const char *inline_colon = ": Hello **world**";
+	md_parse_line_state(inline_colon, strlen(inline_colon), &fence, &pl);
+	TEST_ASSERT(pl.is_indent && pl.indent_level == 1 && pl.indent_prefix_len == 2,
+				"md_parse_line_state sets is_indent, indent_level=1, indent_prefix_len=2");
+	TEST_ASSERT(pl.span_count >= 4 && pl.spans[0].type == MD_INDENT_MARKER &&
+				pl.spans[2].type == MD_BOLD_MARKER && pl.spans[3].type == MD_BOLD_TEXT,
+				"md_parse_line_state emits MD_INDENT_MARKER and parses inline bold spans");
+	md_parsed_line_free(&pl);
+
+	/* Inside fenced code blocks, ': ' is code, not MD_INDENT_MARKER */
+	md_parse_line_state("```", 3, &fence, &pl);
+	md_parsed_line_free(&pl);
+	md_parse_line_state(": Not an indent", 15, &fence, &pl);
+	TEST_ASSERT(pl.is_code_block && !pl.is_indent,
+				"': ' inside fenced code block is treated as code, not indent");
+	md_parsed_line_free(&pl);
+	md_parse_line_state("```", 3, &fence, &pl);
+	md_parsed_line_free(&pl);
+
+	/* Theme styling */
+	TEST_ASSERT(theme_token_attr(MD_INDENT_MARKER, true) != theme_token_attr(MD_INDENT_MARKER, false),
+				"MD_INDENT_MARKER highlights prominently on active line");
+
+	/* 2. Definition term detection & Preview rendering (4 spaces per level + bold term) */
+	Buffer rbuf;
+	buffer_init(&rbuf);
+	const char *prev_lines[] = {
+		"Intro paragraph.",
+		"",
+		": Level one",
+		"  wrapped continuation",
+		":: Level two",
+		": : Spaced two",
+		"",
+		"Term Alpha",
+		": Definition of alpha"
+	};
+	for (size_t i = 0; i < sizeof(prev_lines) / sizeof(prev_lines[0]); ++i) {
+		if (i > 0) buffer_split_line(&rbuf, i - 1, buffer_line_len(&rbuf, i - 1), 0);
+		buffer_replace_line(&rbuf, i, prev_lines[i], strlen(prev_lines[i]), 0);
+	}
+
+	memset(&fence, 0, sizeof(fence));
+	TEST_ASSERT(!md_is_def_term_at(test_get_buf_line_cb, &rbuf, 0, buffer_line_count(&rbuf), &fence),
+				"Paragraph followed by blank line before ':' is NOT a definition term");
+	TEST_ASSERT(md_is_def_term_at(test_get_buf_line_cb, &rbuf, 7, buffer_line_count(&rbuf), &fence),
+				"'Term Alpha' immediately preceding ': Definition' IS a definition term");
+
+	RenderedDoc doc;
+	rendered_doc_init(&doc);
+	render_document(&rbuf, 80, &doc);
+	TEST_ASSERT(doc.count == 9, "Preview rendered all 9 lines");
+
+	char flat[256];
+	flatten_rendered_line(&doc.lines[2], flat, sizeof(flat));
+	TEST_ASSERT(strcmp(flat, "    Level one") == 0,
+				"Level-1 ':' indents by 4 spaces without blockquote bar");
+
+	flatten_rendered_line(&doc.lines[3], flat, sizeof(flat));
+	TEST_ASSERT(strcmp(flat, "    wrapped continuation") == 0,
+				"Space-indented continuation aligns at 4-space column under ':'");
+
+	flatten_rendered_line(&doc.lines[4], flat, sizeof(flat));
+	TEST_ASSERT(strcmp(flat, "        Level two") == 0,
+				"Level-2 '::' indents by 8 spaces");
+
+	flatten_rendered_line(&doc.lines[5], flat, sizeof(flat));
+	TEST_ASSERT(strcmp(flat, "        Spaced two") == 0,
+				"Spaced ': :' indents by 8 spaces");
+
+	flatten_rendered_line(&doc.lines[7], flat, sizeof(flat));
+	TEST_ASSERT(strcmp(flat, "Term Alpha") == 0 &&
+				doc.lines[7].chunk_count > 0 &&
+				(doc.lines[7].chunks[0].attr & A_BOLD) != 0,
+				"Definition term renders bold in preview");
+
+	flatten_rendered_line(&doc.lines[8], flat, sizeof(flat));
+	TEST_ASSERT(strcmp(flat, "    Definition of alpha") == 0,
+				"Definition body renders indented by 4 spaces");
+
+	TEST_ASSERT(renderer_get_cursor_vcol(&rbuf, &doc, 2, 2) == 4,
+				"Cursor vcol maps start of ': Level one' text to col 4");
+	TEST_ASSERT(renderer_get_cursor_vcol(&rbuf, &doc, 4, 3) == 8,
+				"Cursor vcol maps start of ':: Level two' text to col 8");
+
+	rendered_doc_free(&doc);
+	buffer_free(&rbuf);
+
+	/* 3. Smart Enter continuation & exit, soft-wrap hang, hard auto-wrap, and M-q reflow */
+	Editor ed;
+	editor_init(&ed, NULL);
+	buffer_replace_line(&ed.buffer, 0, ": First indented", 16, 0);
+	ed.cursor_row = 0;
+	ed.cursor_col = 16;
+	editor_smart_enter(&ed);
+	TEST_ASSERT(buffer_line_count(&ed.buffer) == 2 &&
+				strcmp(buffer_line(&ed.buffer, 1), ": ") == 0 &&
+				ed.cursor_col == 2,
+				"Smart Enter continues ': ' prefix on new line");
+
+	/* Enter on empty ': ' exits indent mode */
+	editor_smart_enter(&ed);
+	TEST_ASSERT(buffer_line_count(&ed.buffer) == 2 &&
+				strcmp(buffer_line(&ed.buffer, 1), "") == 0 &&
+				ed.cursor_col == 0,
+				"Smart Enter on empty ': ' clears line and exits indent mode");
+
+	/* Nested ':: ' continuation */
+	buffer_replace_line(&ed.buffer, 1, ":: Nested line", 14, 0);
+	ed.cursor_row = 1;
+	ed.cursor_col = 14;
+	editor_smart_enter(&ed);
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 2), ":: ") == 0 && ed.cursor_col == 3,
+				"Smart Enter continues ':: ' nested prefix");
+	editor_free(&ed);
+
+	/* Soft-wrap hanging indent */
+	editor_init(&ed, NULL);
+	ed.wrap_mode = WRAP_MODE_SOFT;
+	buffer_replace_line(&ed.buffer, 0, ":: abcdefghijkl", 15, 0);
+	TEST_ASSERT(editor_soft_wrap_hang_indent(&ed, 0, 12) == 3,
+				"Soft-wrap hang indent for ':: ' is 3 columns");
+	editor_free(&ed);
+
+	/* Hard wrap & M-q reflow of standalone ':' and tight definition list */
+	editor_init(&ed, NULL);
+	editor_set_wrap_col(&ed, 26);
+	const char *rfl_doc =
+		"Term 1\n"
+		": Definition one has words that wrap onto next line\n"
+		"Term 2\n"
+		": Definition two stays separate";
+	editor_paste_text(&ed, rfl_doc, strlen(rfl_doc));
+
+	ed.mark_active = true;
+	ed.mark_row = 0; ed.mark_col = 0;
+	ed.cursor_row = 3; ed.cursor_col = buffer_line_len(&ed.buffer, 3);
+	TEST_ASSERT(editor_reflow_paragraph(&ed), "Reflowed definition list selection in Hard wrap mode");
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 0), "Term 1") == 0,
+				"Reflow kept Term 1 on its own line");
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 1), ": Definition one has words") == 0 &&
+				strcmp(buffer_line(&ed.buffer, 2), "  that wrap onto next line") == 0,
+				"Reflow wrapped ': ' definition with 2-space hanging indent");
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 3), "Term 2") == 0,
+				"Reflow did not swallow Term 2 into Definition 1");
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 4), ": Definition two stays") == 0 &&
+				strcmp(buffer_line(&ed.buffer, 5), "  separate") == 0,
+				"Reflow wrapped Definition 2 cleanly");
+
+	/* Soft unflow joins continuation back without merging Term 2 */
+	editor_set_wrap_mode(&ed, WRAP_MODE_SOFT);
+	ed.cursor_row = 2; ed.cursor_col = 2;
+	TEST_ASSERT(editor_reflow_paragraph(&ed), "Unflowed multi-line ':' definition from continuation line");
+	TEST_ASSERT(strcmp(buffer_line(&ed.buffer, 1),
+					   ": Definition one has words that wrap onto next line") == 0 &&
+				strcmp(buffer_line(&ed.buffer, 2), "Term 2") == 0,
+				"Unflow restored single-line ':' definition and preserved Term 2");
+	editor_free(&ed);
+
+	/* 4. Built-in Exporters: HTML5, EPUB 3, LaTeX, Man, and XML */
+	char tmpdir[] = "/tmp/mde_colon_exp_XXXXXX";
+	TEST_ASSERT(mkdtemp(tmpdir) != NULL, "Created temp dir for colon indent export tests");
+
+	Buffer ebuf;
+	buffer_init(&ebuf);
+	const char *exp_md[] = {
+		"Intro paragraph.",
+		"",
+		": Standalone one",
+		"  continued",
+		":: Nested two",
+		": Back to one",
+		"",
+		"Term One",
+		": First definition",
+		"  wrapped def",
+		": Second definition",
+		"Term Two",
+		": Another definition"
+	};
+	for (size_t i = 0; i < sizeof(exp_md) / sizeof(exp_md[0]); ++i) {
+		if (i > 0) buffer_split_line(&ebuf, i - 1, buffer_line_len(&ebuf, i - 1), 0);
+		buffer_replace_line(&ebuf, i, exp_md[i], strlen(exp_md[i]), 0);
+	}
+
+	char html_p[512], xml_p[512], tex_p[512], man_p[512], epub_p[512], eng[64], err[256];
+	snprintf(html_p, sizeof(html_p), "%s/out.html", tmpdir);
+	snprintf(xml_p, sizeof(xml_p), "%s/out.xml", tmpdir);
+	snprintf(tex_p, sizeof(tex_p), "%s/out.tex", tmpdir);
+	snprintf(man_p, sizeof(man_p), "%s/out.1", tmpdir);
+	snprintf(epub_p, sizeof(epub_p), "%s/out.epub", tmpdir);
+
+	/* HTML5 */
+	TEST_ASSERT(export_document(&ebuf, EXPORT_HTML, html_p, EXPORT_ENGINE_BUILTIN,
+								eng, sizeof(eng), err, sizeof(err)),
+				"HTML5 export of ':' indentation and definition list succeeded");
+	char *html = read_entire_file(html_p);
+	TEST_ASSERT(html != NULL, "Read exported HTML5");
+	if (html) {
+		TEST_ASSERT(strstr(html, "<p>Intro paragraph.</p>") != NULL,
+					"HTML5 keeps paragraph before blank line as <p>, not <dt>");
+		TEST_ASSERT(strstr(html,
+						   "<div class=\"mde-indent\">\n  <p>Standalone one continued</p>\n"
+						   "<div class=\"mde-indent\">\n  <p>Nested two</p>\n</div>\n"
+						   "  <p>Back to one</p>\n</div>") != NULL,
+					"HTML5 emits balanced nested <div class=\"mde-indent\"> blocks");
+		TEST_ASSERT(strstr(html,
+						   "<dl>\n  <dt>Term One</dt>\n"
+						   "  <dd>First definition wrapped def</dd>\n"
+						   "  <dd>Second definition</dd>\n"
+						   "  <dt>Term Two</dt>\n"
+						   "  <dd>Another definition</dd>\n</dl>") != NULL,
+					"HTML5 emits valid <dl>/<dt>/<dd> definition list");
+		free(html);
+	}
+
+	/* XML */
+	TEST_ASSERT(export_document(&ebuf, EXPORT_XML, xml_p, EXPORT_ENGINE_BUILTIN,
+								eng, sizeof(eng), err, sizeof(err)),
+				"XML export of ':' indentation and definition list succeeded");
+	char *xml = read_entire_file(xml_p);
+	TEST_ASSERT(xml != NULL, "Read exported XML");
+	if (xml) {
+		TEST_ASSERT(strstr(xml, "<indent level=\"1\">\n    <paragraph>Standalone one continued</paragraph>\n  </indent>") != NULL &&
+					strstr(xml, "<indent level=\"2\">\n    <paragraph>Nested two</paragraph>\n  </indent>") != NULL,
+					"XML emits <indent level=\"N\"> elements");
+		TEST_ASSERT(strstr(xml,
+						   "  <deflist>\n    <term>Term One</term>\n"
+						   "    <definition>First definition wrapped def</definition>\n"
+						   "    <definition>Second definition</definition>\n"
+						   "    <term>Term Two</term>\n"
+						   "    <definition>Another definition</definition>\n  </deflist>") != NULL,
+					"XML emits <deflist>/<term>/<definition> structure");
+		free(xml);
+	}
+
+	/* LaTeX */
+	TEST_ASSERT(export_document(&ebuf, EXPORT_LATEX, tex_p, EXPORT_ENGINE_BUILTIN,
+								eng, sizeof(eng), err, sizeof(err)),
+				"LaTeX export of ':' indentation and definition list succeeded");
+	char *tex = read_entire_file(tex_p);
+	TEST_ASSERT(tex != NULL, "Read exported LaTeX");
+	if (tex) {
+		TEST_ASSERT(strstr(tex, "\\setlength{\\leftmargin}{2em}") != NULL &&
+					strstr(tex, "Standalone one\n  continued\n") != NULL,
+					"LaTeX emits nested left-margin list environments for standalone ':'");
+		TEST_ASSERT(strstr(tex,
+						   "\\begin{description}\n"
+						   "  \\item[{Term One}] First definition\n  wrapped def\n"
+						   "  \\item[] Second definition\n"
+						   "  \\item[{Term Two}] Another definition\n"
+						   "\\end{description}") != NULL,
+					"LaTeX emits description environment with \\item[{Term}] and \\item[]");
+		free(tex);
+	}
+
+	/* Man (roff) */
+	TEST_ASSERT(export_document(&ebuf, EXPORT_MAN, man_p, EXPORT_ENGINE_BUILTIN,
+								eng, sizeof(eng), err, sizeof(err)),
+				"Man export of ':' indentation and definition list succeeded");
+	char *man = read_entire_file(man_p);
+	TEST_ASSERT(man != NULL, "Read exported Man page");
+	if (man) {
+		TEST_ASSERT(strstr(man, ".PP\n.RS 4\nStandalone one\ncontinued\n.RS 4\nNested two\n.RE\nBack to one\n.RE\n") != NULL,
+					"Man emits balanced .RS 4 / .RE blocks for standalone ':' indentation");
+		TEST_ASSERT(strstr(man,
+						   ".TP\n\\fBTerm One\\fR\nFirst definition\nwrapped def\n"
+						   ".IP \"\" 4\nSecond definition\n"
+						   ".TP\n\\fBTerm Two\\fR\nAnother definition\n") != NULL,
+					"Man emits .TP tagged paragraphs for definition lists");
+		free(man);
+	}
+
+	/* EPUB 3 */
+	TEST_ASSERT(epub_convert_buffer(&ebuf, epub_p, NULL, err, sizeof(err)),
+				"EPUB 3 export of ':' indentation and definition list succeeded");
+	int zerr = 0;
+	struct zip *za = zip_open(epub_p, ZIP_RDONLY, &zerr);
+	TEST_ASSERT(za != NULL, "Opened exported EPUB 3 archive");
+	if (za) {
+		char *ch = zip_test_read_entry(za, "EPUB/ch001.xhtml", NULL);
+		TEST_ASSERT(ch != NULL &&
+					strstr(ch, "<div class=\"mde-indent\">") != NULL &&
+					strstr(ch, "<dl>\n  <dt>Term One</dt>\n  <dd>First definition wrapped def</dd>") != NULL,
+					"EPUB chapter XHTML contains mde-indent divs and <dl>/<dt>/<dd>");
+		free(ch);
+		char *css = zip_test_read_entry(za, "EPUB/stylesheet.css", NULL);
+		TEST_ASSERT(css != NULL && strstr(css, "div.mde-indent") != NULL && strstr(css, "dd {") != NULL,
+					"EPUB stylesheet defines div.mde-indent and dl/dt/dd rules");
+		free(css);
+		zip_close(za);
+	}
+
+	buffer_free(&ebuf);
+	unlink(html_p);
+	unlink(xml_p);
+	unlink(tex_p);
+	unlink(man_p);
+	unlink(epub_p);
+	rmdir(tmpdir);
+}
+
 int main(void)
 {
 	setlocale(LC_ALL, "");
@@ -5198,6 +5551,7 @@ int main(void)
 	test_plan_p1_p2_p3();
 	test_background_reload_and_cursor_preservation();
 	test_list_formatting_improvements();
+	test_colon_indentation_and_deflists();
 
 	printf("==========================================\n");
 	printf("Test Results: %d / %d tests passed (%.1f%%)\n",

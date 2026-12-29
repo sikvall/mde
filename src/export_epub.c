@@ -459,22 +459,56 @@ typedef enum {
 	XHTML_BLK_OL,
 	XHTML_BLK_TASK,
 	XHTML_BLK_QUOTE,
-	XHTML_BLK_TABLE
+	XHTML_BLK_TABLE,
+	XHTML_BLK_DL,
+	XHTML_BLK_INDENT
 } XhtmlBlockState;
 
-static void close_xhtml_block(EpubStrBuf *sb, XhtmlBlockState *blk)
+typedef struct {
+	XhtmlBlockState blk;
+	size_t indent_depth;
+	bool indent_p_open;
+	bool dd_open;
+} XhtmlBlockCtx;
+
+static void close_xhtml_block(EpubStrBuf *sb, XhtmlBlockCtx *bctx)
 {
-	switch (*blk) {
+	switch (bctx->blk) {
 	case XHTML_BLK_PARA:  strbuf_puts(sb, "</p>\n"); break;
 	case XHTML_BLK_UL:
 	case XHTML_BLK_TASK:  strbuf_puts(sb, "</ul>\n"); break;
 	case XHTML_BLK_OL:    strbuf_puts(sb, "</ol>\n"); break;
 	case XHTML_BLK_QUOTE: strbuf_puts(sb, "</blockquote>\n"); break;
 	case XHTML_BLK_TABLE: strbuf_puts(sb, "</tbody>\n</table>\n"); break;
+	case XHTML_BLK_DL:
+		if (bctx->indent_p_open) {
+			strbuf_puts(sb, "</p>\n");
+			bctx->indent_p_open = false;
+		}
+		while (bctx->indent_depth > 0) {
+			strbuf_puts(sb, "    </div>\n");
+			bctx->indent_depth--;
+		}
+		if (bctx->dd_open) {
+			strbuf_puts(sb, "</dd>\n");
+			bctx->dd_open = false;
+		}
+		strbuf_puts(sb, "</dl>\n");
+		break;
+	case XHTML_BLK_INDENT:
+		if (bctx->indent_p_open) {
+			strbuf_puts(sb, "</p>\n");
+			bctx->indent_p_open = false;
+		}
+		while (bctx->indent_depth > 0) {
+			strbuf_puts(sb, "</div>\n");
+			bctx->indent_depth--;
+		}
+		break;
 	case XHTML_BLK_NONE:
 	default: break;
 	}
-	*blk = XHTML_BLK_NONE;
+	bctx->blk = XHTML_BLK_NONE;
 }
 
 /** @brief Record an image reference, returning the bundled relative filename. */
@@ -987,7 +1021,9 @@ static void process_doc_lines(EpubBookContext *ctx, const ExportDocList *docs, s
 	const Buffer *buf = docs->nodes[doc_idx].buf;
 	size_t nlines = buffer_line_count(buf);
 
-	XhtmlBlockState blk = XHTML_BLK_NONE;
+	XhtmlBlockCtx blk;
+	memset(&blk, 0, sizeof(blk));
+	blk.blk = XHTML_BLK_NONE;
 	bool in_code = false;
 	bool code_tag_open = false;
 	bool doc_assigned = (doc_idx == 0);
@@ -1140,23 +1176,85 @@ static void process_doc_lines(EpubBookContext *ctx, const ExportDocList *docs, s
 				close_xhtml_block(&cur_ch->body, &blk);
 				strbuf_puts(&cur_ch->body, "<hr />\n");
 			} else if (pl.is_blockquote) {
-				if (blk != XHTML_BLK_QUOTE) {
+				if (blk.blk != XHTML_BLK_QUOTE) {
 					close_xhtml_block(&cur_ch->body, &blk);
 					strbuf_puts(&cur_ch->body, "<blockquote>\n");
-					blk = XHTML_BLK_QUOTE;
+					blk.blk = XHTML_BLK_QUOTE;
 				}
 				strbuf_puts(&cur_ch->body, "  <p>");
 				xhtml_write_spans(ctx, &cur_ch->body, raw, &pl, 0, pl.span_count, docs, doc_idx);
 				strbuf_puts(&cur_ch->body, "</p>\n");
+			} else if (pl.is_indent) {
+				if (blk.blk == XHTML_BLK_DL) {
+					if (pl.indent_level == 1) {
+						if (blk.indent_p_open) {
+							strbuf_puts(&cur_ch->body, "</p>\n");
+							blk.indent_p_open = false;
+						}
+						while (blk.indent_depth > 0) {
+							strbuf_puts(&cur_ch->body, "    </div>\n");
+							blk.indent_depth--;
+						}
+						if (blk.dd_open) {
+							strbuf_puts(&cur_ch->body, "</dd>\n");
+						}
+						strbuf_puts(&cur_ch->body, "  <dd>");
+						xhtml_write_spans(ctx, &cur_ch->body, raw, &pl, 0, pl.span_count, docs, doc_idx);
+						blk.dd_open = true;
+					} else {
+						if (!blk.dd_open) {
+							strbuf_puts(&cur_ch->body, "  <dd>\n");
+							blk.dd_open = true;
+						} else if (blk.indent_depth == 0) {
+							strbuf_putc(&cur_ch->body, '\n');
+						}
+						if (blk.indent_p_open) {
+							strbuf_puts(&cur_ch->body, "</p>\n");
+							blk.indent_p_open = false;
+						}
+						size_t want_sub = pl.indent_level - 1;
+						while (blk.indent_depth < want_sub) {
+							strbuf_puts(&cur_ch->body, "    <div class=\"mde-indent\">\n");
+							blk.indent_depth++;
+						}
+						while (blk.indent_depth > want_sub) {
+							strbuf_puts(&cur_ch->body, "    </div>\n");
+							blk.indent_depth--;
+						}
+						strbuf_puts(&cur_ch->body, "    <p>");
+						xhtml_write_spans(ctx, &cur_ch->body, raw, &pl, 0, pl.span_count, docs, doc_idx);
+						blk.indent_p_open = true;
+					}
+				} else {
+					if (blk.blk != XHTML_BLK_INDENT) {
+						close_xhtml_block(&cur_ch->body, &blk);
+						blk.blk = XHTML_BLK_INDENT;
+					}
+					if (blk.indent_p_open) {
+						strbuf_puts(&cur_ch->body, "</p>\n");
+						blk.indent_p_open = false;
+					}
+					while (blk.indent_depth < pl.indent_level) {
+						strbuf_puts(&cur_ch->body, "<div class=\"mde-indent\">\n");
+						blk.indent_depth++;
+					}
+					while (blk.indent_depth > pl.indent_level) {
+						strbuf_puts(&cur_ch->body, "</div>\n");
+						blk.indent_depth--;
+					}
+					strbuf_puts(&cur_ch->body, "  <p>");
+					xhtml_write_spans(ctx, &cur_ch->body, raw, &pl, 0, pl.span_count, docs, doc_idx);
+					blk.indent_p_open = true;
+				}
 			} else if (pl.is_list_item) {
 				XhtmlBlockState want = pl.is_task ? XHTML_BLK_TASK
 												  : (is_ordered_bullet(raw, len) ? XHTML_BLK_OL : XHTML_BLK_UL);
-				if (blk != want) {
+				if (blk.blk != want) {
 					close_xhtml_block(&cur_ch->body, &blk);
 					if (want == XHTML_BLK_TASK) strbuf_puts(&cur_ch->body, "<ul class=\"task-list\">\n");
 					else if (want == XHTML_BLK_OL) strbuf_puts(&cur_ch->body, "<ol>\n");
 					else strbuf_puts(&cur_ch->body, "<ul>\n");
-					blk = want;
+					blk.blk = want;
 				}
 				if (pl.is_task) {
 					strbuf_printf(&cur_ch->body, "  <li><input type=\"checkbox\" disabled=\"disabled\"%s /> ",
@@ -1172,10 +1270,10 @@ static void process_doc_lines(EpubBookContext *ctx, const ExportDocList *docs, s
 					continue;
 				}
 				bool is_hdr = false;
-				if (blk != XHTML_BLK_TABLE) {
+				if (blk.blk != XHTML_BLK_TABLE) {
 					close_xhtml_block(&cur_ch->body, &blk);
 					strbuf_puts(&cur_ch->body, "<table>\n");
-					blk = XHTML_BLK_TABLE;
+					blk.blk = XHTML_BLK_TABLE;
 					if (r + 1 < nlines &&
 						is_table_sep_row(buffer_line(buf, r + 1), buffer_line_len(buf, r + 1))) {
 						is_hdr = true;
@@ -1197,14 +1295,44 @@ static void process_doc_lines(EpubBookContext *ctx, const ExportDocList *docs, s
 				strbuf_puts(&cur_ch->body, "</tr>\n");
 				if (is_hdr) strbuf_puts(&cur_ch->body, "</thead>\n<tbody>\n");
 			} else {
-				if (blk != XHTML_BLK_PARA) {
-					close_xhtml_block(&cur_ch->body, &blk);
-					strbuf_puts(&cur_ch->body, "<p>");
-					blk = XHTML_BLK_PARA;
-				} else {
+				if ((raw[0] == ' ' || raw[0] == '\t') &&
+					((blk.blk == XHTML_BLK_INDENT && blk.indent_p_open) ||
+					 (blk.blk == XHTML_BLK_DL && (blk.dd_open || blk.indent_p_open)))) {
 					strbuf_putc(&cur_ch->body, ' ');
+					size_t first_s = export_trim_leading_ws_spans(raw, len, &pl);
+					xhtml_write_spans(ctx, &cur_ch->body, raw, &pl, first_s, pl.span_count, docs, doc_idx);
+				} else if (export_is_def_term_row(buf, r, nlines, was_in_code)) {
+					if (blk.blk != XHTML_BLK_DL) {
+						close_xhtml_block(&cur_ch->body, &blk);
+						strbuf_puts(&cur_ch->body, "<dl>\n");
+						blk.blk = XHTML_BLK_DL;
+					} else {
+						if (blk.indent_p_open) {
+							strbuf_puts(&cur_ch->body, "</p>\n");
+							blk.indent_p_open = false;
+						}
+						while (blk.indent_depth > 0) {
+							strbuf_puts(&cur_ch->body, "    </div>\n");
+							blk.indent_depth--;
+						}
+						if (blk.dd_open) {
+							strbuf_puts(&cur_ch->body, "</dd>\n");
+							blk.dd_open = false;
+						}
+					}
+					strbuf_puts(&cur_ch->body, "  <dt>");
+					xhtml_write_spans(ctx, &cur_ch->body, raw, &pl, 0, pl.span_count, docs, doc_idx);
+					strbuf_puts(&cur_ch->body, "</dt>\n");
+				} else {
+					if (blk.blk != XHTML_BLK_PARA) {
+						close_xhtml_block(&cur_ch->body, &blk);
+						strbuf_puts(&cur_ch->body, "<p>");
+						blk.blk = XHTML_BLK_PARA;
+					} else {
+						strbuf_putc(&cur_ch->body, ' ');
+					}
+					xhtml_write_spans(ctx, &cur_ch->body, raw, &pl, 0, pl.span_count, docs, doc_idx);
 				}
-				xhtml_write_spans(ctx, &cur_ch->body, raw, &pl, 0, pl.span_count, docs, doc_idx);
 			}
 		}
 
@@ -1675,6 +1803,10 @@ static const char *get_default_epub_css(void)
 		   "  color: #444;\n"
 		   "  font-style: italic;\n"
 		   "}\n"
+		   "dl { margin: 0.85em 0; }\n"
+		   "dt { font-weight: bold; margin-top: 0.5em; }\n"
+		   "dd { margin-left: 2em; margin-bottom: 0.25em; }\n"
+		   "div.mde-indent { margin-left: 2em; }\n"
 		   "pre {\n"
 		   "  background-color: #f6f8fa;\n"
 		   "  padding: 0.85em 1em;\n"

@@ -365,10 +365,13 @@ int editor_soft_wrap_hang_indent(const Editor *ed, size_t row, int content_w)
 
 	int hang = 0;
 	size_t list_pref = 0;
+	size_t colon_pref = 0;
 	if (line[indent] == '>') {
 		size_t bq = indent;
 		while (bq < len && (line[bq] == '>' || line[bq] == ' ')) bq++;
 		hang = utf8_visual_width_range_tabs(line, 0, bq, 0, ed->tab_size);
+	} else if (md_detect_colon_indent(line, len, &colon_pref, NULL, NULL, 0) && colon_pref > indent) {
+		hang = utf8_visual_width_range_tabs(line, 0, colon_pref, 0, ed->tab_size);
 	} else if (md_detect_list(line, len, &list_pref, NULL, 0, NULL, NULL) && list_pref > indent) {
 		hang = utf8_visual_width_range_tabs(line, 0, list_pref, 0, ed->tab_size);
 	}
@@ -1629,6 +1632,7 @@ static void editor_auto_wrap_line(Editor *ed, uint64_t group)
 		size_t cont_prefix_len = 0;
 		size_t min_break_byte = indent;
 		size_t list_pref = 0;
+		size_t colon_pref = 0;
 		if (indent < len && line[indent] == '>') {
 			size_t bq = indent;
 			while (bq < len && (line[bq] == '>' || line[bq] == ' ')) {
@@ -1640,6 +1644,14 @@ static void editor_auto_wrap_line(Editor *ed, uint64_t group)
 				cont_prefix[bq] = '\0';
 				cont_prefix_len = bq;
 				min_break_byte = bq;
+			}
+		} else if (md_detect_colon_indent(line, len, &colon_pref, NULL, NULL, 0) && colon_pref > indent) {
+			int hang_w = utf8_visual_width_range_tabs(line, 0, colon_pref, 0, ed->tab_size);
+			if (hang_w > 0 && (size_t)hang_w < sizeof(cont_prefix) && hang_w < ed->wrap_col - 2) {
+				memset(cont_prefix, ' ', (size_t)hang_w);
+				cont_prefix[hang_w] = '\0';
+				cont_prefix_len = (size_t)hang_w;
+				min_break_byte = colon_pref;
 			}
 		} else if (md_detect_list(line, len, &list_pref, NULL, 0, NULL, NULL) && list_pref > indent) {
 			int hang_w = utf8_visual_width_range_tabs(line, 0, list_pref, 0, ed->tab_size);
@@ -1867,6 +1879,11 @@ void editor_smart_enter(Editor *ed)
 	bool is_list = (!in_fence) &&
 		md_detect_list(cur_line, cur_len, &prefix_len, bullet, sizeof(bullet),
 					   &is_task, &task_checked);
+	size_t colon_pref_len = 0;
+	char colon_marker[64] = {0};
+	bool is_colon = (!in_fence && !is_list) &&
+		md_detect_colon_indent(cur_line, cur_len, &colon_pref_len, NULL,
+							   colon_marker, sizeof(colon_marker));
 
 	if (is_list && ed->cursor_col >= prefix_len) {
 		/* Test if the current list item is completely empty after the bullet */
@@ -1919,6 +1936,44 @@ void editor_smart_enter(Editor *ed)
 		}
 
 		/* Split current line at cursor position */
+		buffer_split_line(&ed->buffer, ed->cursor_row, ed->cursor_col, group);
+		ed->cursor_row++;
+		ed->cursor_col = 0;
+
+		size_t nplen = strlen(next_prefix);
+		buffer_insert_string(&ed->buffer, ed->cursor_row, 0, next_prefix, nplen, group);
+		ed->cursor_col = nplen;
+		if (next_prefix != next_prefix_stack) free(next_prefix);
+	} else if (is_colon && ed->cursor_col >= colon_pref_len) {
+		size_t after_prefix = colon_pref_len;
+		while (after_prefix < cur_len && isspace((unsigned char)cur_line[after_prefix])) after_prefix++;
+
+		if (after_prefix >= cur_len) {
+			/* Empty ':' indent line: clear the line and exit indent mode */
+			buffer_replace_line(&ed->buffer, ed->cursor_row, "", 0, group);
+			ed->cursor_col = 0;
+			ed->target_visual_col = 0;
+			ed->rendered_dirty = true;
+			return;
+		}
+
+		size_t indent = 0;
+		while (indent < cur_len && (cur_line[indent] == ' ' || cur_line[indent] == '\t')) indent++;
+		if (ed->cursor_col < indent) indent = ed->cursor_col;
+
+		size_t mlen = strlen(colon_marker);
+		char next_prefix_stack[128];
+		size_t np_cap = indent + mlen + 4;
+		char *next_prefix = (np_cap <= sizeof(next_prefix_stack))
+			? next_prefix_stack : (char *)malloc(np_cap);
+		if (!next_prefix) {
+			next_prefix = next_prefix_stack;
+			np_cap = sizeof(next_prefix_stack);
+			if (indent + mlen >= np_cap) indent = 0;
+		}
+		if (indent > 0) memcpy(next_prefix, cur_line, indent);
+		snprintf(next_prefix + indent, np_cap - indent, "%s", colon_marker);
+
 		buffer_split_line(&ed->buffer, ed->cursor_row, ed->cursor_col, group);
 		ed->cursor_row++;
 		ed->cursor_col = 0;
@@ -2567,6 +2622,7 @@ typedef enum {
 	RFL_NON_REFLOWABLE = 0,
 	RFL_PARAGRAPH,
 	RFL_LIST_ITEM,
+	RFL_COLON_INDENT,
 	RFL_FOOTNOTE_DEF,
 	RFL_TABLE_ROW
 } ReflowLineKind;
@@ -2804,6 +2860,32 @@ static void classify_reflow_line(const char *line, size_t len, bool in_code_bloc
 
 	/* Link reference definitions ([ref]: url) must not merge with paragraphs */
 	if (is_link_ref_def(rest, rest_len)) {
+		return;
+	}
+
+	/* Colon indentation / definition (: ..., :: ..., : : ...) */
+	size_t colon_pref_len = 0;
+	if (md_detect_colon_indent(inner, inner_len, &colon_pref_len, NULL, NULL, 0)) {
+		info->kind = RFL_COLON_INDENT;
+		info->content_start = bq_end + colon_pref_len;
+
+		size_t fl = 0;
+		prefix_append(info->first_prefix, sizeof(info->first_prefix), &fl, info->bq_prefix, bq_pref_len);
+		prefix_append(info->first_prefix, sizeof(info->first_prefix), &fl, inner, colon_pref_len);
+		bool added_space = false;
+		if (fl > 0 && info->first_prefix[fl - 1] != ' ' && info->first_prefix[fl - 1] != '\t') {
+			prefix_append_spaces(info->first_prefix, sizeof(info->first_prefix), &fl, 1);
+			added_space = true;
+		}
+
+		int marker_vcol = utf8_visual_width(inner + inner_indent, colon_pref_len - inner_indent);
+		if (marker_vcol < 0) marker_vcol = 0;
+		if (added_space) marker_vcol += 1;
+
+		size_t cl = 0;
+		prefix_append(info->cont_prefix, sizeof(info->cont_prefix), &cl, info->bq_prefix, bq_pref_len);
+		prefix_append(info->cont_prefix, sizeof(info->cont_prefix), &cl, inner, inner_indent);
+		prefix_append_spaces(info->cont_prefix, sizeof(info->cont_prefix), &cl, (size_t)marker_vcol);
 		return;
 	}
 
@@ -3302,6 +3384,22 @@ static bool reflow_text_range(Editor *ed, size_t start_row, size_t end_row,
 	return true;
 }
 
+static const char *editor_get_buf_line(const void *ctx, size_t row, size_t *out_len)
+{
+	const Buffer *b = (const Buffer *)ctx;
+	if (out_len) *out_len = buffer_line_len(b, row);
+	return buffer_line(b, row);
+}
+
+static bool is_reflow_def_term_row(const Buffer *buf, size_t row,
+								   bool has_fm, size_t fm_end_row)
+{
+	if (!buf || (has_fm && row <= fm_end_row)) return false;
+	MdFenceState st;
+	memset(&st, 0, sizeof(st));
+	return md_is_def_term_at(editor_get_buf_line, buf, row, buffer_line_count(buf), &st);
+}
+
 /**
  * @brief Locate the enclosing reflowable block around target_row, clamped to [min_row..max_row].
  */
@@ -3345,9 +3443,10 @@ static bool find_reflow_block(const Buffer *buf, size_t target_row,
 			}
 			end_row++;
 		}
-	} else if (cur.kind == RFL_LIST_ITEM || cur.kind == RFL_FOOTNOTE_DEF) {
-		/* List item / footnote def starts on this line and absorbs same-blockquote continuation lines */
+	} else if (cur.kind == RFL_LIST_ITEM || cur.kind == RFL_COLON_INDENT || cur.kind == RFL_FOOTNOTE_DEF) {
+		/* List item / colon indent / footnote def absorbs same-blockquote continuation lines (stopping at def terms) */
 		while (end_row < max_row) {
+			if (is_reflow_def_term_row(buf, end_row + 1, has_fm, fm_end_row)) break;
 			ReflowLineInfo next;
 			classify_reflow_line(buffer_line(buf, end_row + 1),
 								 buffer_line_len(buf, end_row + 1),
@@ -3357,17 +3456,22 @@ static bool find_reflow_block(const Buffer *buf, size_t target_row,
 			}
 			end_row++;
 		}
+	} else if (is_reflow_def_term_row(buf, target_row, has_fm, fm_end_row)) {
+		/* Definition-list term line stays a distinct single-line <dt> entry */
+		start_row = target_row;
+		end_row = target_row;
 	} else {
-		/* RFL_PARAGRAPH: check whether this line is a continuation of a list item or footnote def above */
+		/* RFL_PARAGRAPH: check whether this line is a continuation of a list item, colon indent, or footnote def above */
 		bool owned_by_item = false;
 		size_t probe = target_row;
 		while (probe > min_row) {
+			if (is_reflow_def_term_row(buf, probe - 1, has_fm, fm_end_row)) break;
 			ReflowLineInfo prev;
 			classify_reflow_line(buffer_line(buf, probe - 1),
 								 buffer_line_len(buf, probe - 1),
 								 false, has_fm && (probe - 1 <= fm_end_row), &prev);
 			if (!same_bq_context(&cur, &prev)) break;
-			if (prev.kind == RFL_LIST_ITEM || prev.kind == RFL_FOOTNOTE_DEF) {
+			if (prev.kind == RFL_LIST_ITEM || prev.kind == RFL_COLON_INDENT || prev.kind == RFL_FOOTNOTE_DEF) {
 				start_row = probe - 1;
 				head = prev;
 				owned_by_item = true;
@@ -3379,6 +3483,7 @@ static bool find_reflow_block(const Buffer *buf, size_t target_row,
 
 		if (owned_by_item) {
 			while (end_row < max_row) {
+				if (is_reflow_def_term_row(buf, end_row + 1, has_fm, fm_end_row)) break;
 				ReflowLineInfo next;
 				classify_reflow_line(buffer_line(buf, end_row + 1),
 									 buffer_line_len(buf, end_row + 1),
@@ -3389,8 +3494,9 @@ static bool find_reflow_block(const Buffer *buf, size_t target_row,
 				end_row++;
 			}
 		} else {
-			/* Standalone paragraph (or blockquote paragraph): match exact prefix */
+			/* Standalone paragraph (or blockquote paragraph): match exact prefix, stopping at def terms */
 			while (start_row > min_row) {
+				if (is_reflow_def_term_row(buf, start_row - 1, has_fm, fm_end_row)) break;
 				ReflowLineInfo prev;
 				classify_reflow_line(buffer_line(buf, start_row - 1),
 									 buffer_line_len(buf, start_row - 1),
@@ -3402,6 +3508,7 @@ static bool find_reflow_block(const Buffer *buf, size_t target_row,
 				start_row--;
 			}
 			while (end_row < max_row) {
+				if (is_reflow_def_term_row(buf, end_row + 1, has_fm, fm_end_row)) break;
 				ReflowLineInfo next;
 				classify_reflow_line(buffer_line(buf, end_row + 1),
 									 buffer_line_len(buf, end_row + 1),
@@ -3426,6 +3533,7 @@ static const char *reflow_kind_label(ReflowLineKind kind)
 {
 	switch (kind) {
 	case RFL_LIST_ITEM:    return "list item";
+	case RFL_COLON_INDENT: return "indented block";
 	case RFL_FOOTNOTE_DEF: return "footnote";
 	case RFL_TABLE_ROW:    return "table";
 	case RFL_PARAGRAPH:

@@ -165,7 +165,8 @@ static void html_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 
 typedef enum {
 	HTML_BLK_NONE, HTML_BLK_PARA, HTML_BLK_UL, HTML_BLK_OL,
-	HTML_BLK_TASK, HTML_BLK_QUOTE, HTML_BLK_TABLE
+	HTML_BLK_TASK, HTML_BLK_QUOTE, HTML_BLK_TABLE,
+	HTML_BLK_DL, HTML_BLK_INDENT
 } HtmlBlockState;
 
 #define HTML_LIST_MAX_DEPTH 16
@@ -180,6 +181,9 @@ typedef struct {
 	HtmlListLevel stack[HTML_LIST_MAX_DEPTH];
 	size_t depth;
 	bool li_open;
+	size_t indent_depth;
+	bool indent_p_open;
+	bool dd_open;
 } HtmlBlockCtx;
 
 static void html_open_list_tag(FILE *f, HtmlBlockState type)
@@ -220,6 +224,31 @@ static void html_close_block(FILE *f, HtmlBlockCtx *ctx)
 	case HTML_BLK_OL:    fputs("</ol>\n", f);             break;
 	case HTML_BLK_QUOTE: fputs("</blockquote>\n", f);     break;
 	case HTML_BLK_TABLE: fputs("</tbody>\n</table>\n", f); break;
+	case HTML_BLK_DL:
+		if (ctx->indent_p_open) {
+			fputs("</p>\n", f);
+			ctx->indent_p_open = false;
+		}
+		while (ctx->indent_depth > 0) {
+			fputs("    </div>\n", f);
+			ctx->indent_depth--;
+		}
+		if (ctx->dd_open) {
+			fputs("</dd>\n", f);
+			ctx->dd_open = false;
+		}
+		fputs("</dl>\n", f);
+		break;
+	case HTML_BLK_INDENT:
+		if (ctx->indent_p_open) {
+			fputs("</p>\n", f);
+			ctx->indent_p_open = false;
+		}
+		while (ctx->indent_depth > 0) {
+			fputs("</div>\n", f);
+			ctx->indent_depth--;
+		}
+		break;
 	case HTML_BLK_NONE:
 	default:             break;
 	}
@@ -334,6 +363,68 @@ static void export_builtin_html_body(FILE *f, const ExportDocList *docs, size_t 
 			fputs("  <p>", f);
 			html_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
 			fputs("</p>\n", f);
+		} else if (pl.is_indent) {
+			if (ctx.blk == HTML_BLK_DL) {
+				if (pl.indent_level == 1) {
+					if (ctx.indent_p_open) {
+						fputs("</p>\n", f);
+						ctx.indent_p_open = false;
+					}
+					while (ctx.indent_depth > 0) {
+						fputs("    </div>\n", f);
+						ctx.indent_depth--;
+					}
+					if (ctx.dd_open) {
+						fputs("</dd>\n", f);
+					}
+					fputs("  <dd>", f);
+					html_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
+					ctx.dd_open = true;
+				} else {
+					if (!ctx.dd_open) {
+						fputs("  <dd>\n", f);
+						ctx.dd_open = true;
+					} else if (ctx.indent_depth == 0) {
+						fputc('\n', f);
+					}
+					if (ctx.indent_p_open) {
+						fputs("</p>\n", f);
+						ctx.indent_p_open = false;
+					}
+					size_t want_sub = pl.indent_level - 1;
+					while (ctx.indent_depth < want_sub) {
+						fputs("    <div class=\"mde-indent\">\n", f);
+						ctx.indent_depth++;
+					}
+					while (ctx.indent_depth > want_sub) {
+						fputs("    </div>\n", f);
+						ctx.indent_depth--;
+					}
+					fputs("    <p>", f);
+					html_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
+					ctx.indent_p_open = true;
+				}
+			} else {
+				if (ctx.blk != HTML_BLK_INDENT) {
+					html_close_block(f, &ctx);
+					ctx.blk = HTML_BLK_INDENT;
+				}
+				if (ctx.indent_p_open) {
+					fputs("</p>\n", f);
+					ctx.indent_p_open = false;
+				}
+				while (ctx.indent_depth < pl.indent_level) {
+					fputs("<div class=\"mde-indent\">\n", f);
+					ctx.indent_depth++;
+				}
+				while (ctx.indent_depth > pl.indent_level) {
+					fputs("</div>\n", f);
+					ctx.indent_depth--;
+				}
+				fputs("  <p>", f);
+				html_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
+				ctx.indent_p_open = true;
+			}
 		} else if (pl.is_list_item) {
 			HtmlBlockState want = pl.is_task ? HTML_BLK_TASK
 											 : (is_ordered_bullet(raw, len) ? HTML_BLK_OL : HTML_BLK_UL);
@@ -415,14 +506,37 @@ static void export_builtin_html_body(FILE *f, const ExportDocList *docs, size_t 
 			if (ctx.depth > 0 && ctx.li_open && (raw[0] == ' ' || raw[0] == '\t')) {
 				/* Continuation line of an open list item */
 				fputc(' ', f);
-				size_t lead = 0;
-				while (lead < len && (raw[lead] == ' ' || raw[lead] == '\t')) lead++;
-				size_t first_s = 0;
-				while (first_s < pl.span_count && pl.spans[first_s].end <= lead) first_s++;
-				if (first_s < pl.span_count && pl.spans[first_s].start < lead) {
-					pl.spans[first_s].start = lead;
-				}
+				size_t first_s = export_trim_leading_ws_spans(raw, len, &pl);
 				html_write_spans(f, raw, &pl, first_s, pl.span_count, docs, doc_idx, &refs);
+			} else if ((raw[0] == ' ' || raw[0] == '\t') &&
+					   ((ctx.blk == HTML_BLK_INDENT && ctx.indent_p_open) ||
+						(ctx.blk == HTML_BLK_DL && (ctx.dd_open || ctx.indent_p_open)))) {
+				/* Continuation line of an open ':' indented paragraph or <dd> */
+				fputc(' ', f);
+				size_t first_s = export_trim_leading_ws_spans(raw, len, &pl);
+				html_write_spans(f, raw, &pl, first_s, pl.span_count, docs, doc_idx, &refs);
+			} else if (export_is_def_term_row(buf, r, nlines, was_in_code)) {
+				if (ctx.blk != HTML_BLK_DL) {
+					html_close_block(f, &ctx);
+					fputs("<dl>\n", f);
+					ctx.blk = HTML_BLK_DL;
+				} else {
+					if (ctx.indent_p_open) {
+						fputs("</p>\n", f);
+						ctx.indent_p_open = false;
+					}
+					while (ctx.indent_depth > 0) {
+						fputs("    </div>\n", f);
+						ctx.indent_depth--;
+					}
+					if (ctx.dd_open) {
+						fputs("</dd>\n", f);
+						ctx.dd_open = false;
+					}
+				}
+				fputs("  <dt>", f);
+				html_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
+				fputs("</dt>\n", f);
 			} else {
 				if (ctx.blk != HTML_BLK_PARA) {
 					html_close_block(f, &ctx);
@@ -471,6 +585,10 @@ bool export_builtin_html(const ExportDocList *docs, const char *out_path,
 		  "    code { background: #f4f4f6; padding: 0.15rem 0.35rem; border-radius: 4px; font-family: monospace; }\n"
 		  "    pre code { background: none; padding: 0; }\n"
 		  "    blockquote { border-left: 4px solid #4a90d9; margin: 1rem 0; padding: 0.25rem 1rem; color: #555; }\n"
+		  "    dl { margin: 1rem 0; }\n"
+		  "    dt { font-weight: 600; margin-top: 0.5rem; }\n"
+		  "    dd { margin-left: 2rem; margin-bottom: 0.25rem; }\n"
+		  "    div.mde-indent { margin-left: 2rem; }\n"
 		  "    ul, ol { padding-left: 1.5rem; }\n"
 		  "    ul ul, ol ol, ul ol, ol ul { margin-top: 0.25rem; margin-bottom: 0.25rem; }\n"
 		  "    li { margin: 0.2rem 0; }\n"

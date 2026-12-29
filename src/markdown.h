@@ -40,6 +40,7 @@ typedef enum {
 	/* Block-level structures */
 	MD_BLOCKQUOTE_MARKER,  /**< Blockquote prefix '>' */
 	MD_BLOCKQUOTE_TEXT,    /**< Quoted text */
+	MD_INDENT_MARKER,      /**< Colon indentation / definition prefix ':' */
 	MD_LIST_BULLET,        /**< Unordered (-, *, +) or ordered (1.) bullet */
 	MD_TASK_UNCHECKED,     /**< Checkbox '[ ]' */
 	MD_TASK_CHECKED,       /**< Checkbox '[x]' or '[X]' */
@@ -112,6 +113,9 @@ typedef struct {
 	bool task_checked;         /**< true if task is [x], false if [ ] */
 	size_t task_bracket_start; /**< Byte offset of '[' in task box */
 	bool is_blockquote;        /**< Line is a blockquote */
+	bool is_indent;            /**< Line begins with ':' indentation / definition marker */
+	size_t indent_level;       /**< Number of ':' indentation levels (>= 1 when is_indent) */
+	size_t indent_prefix_len;  /**< Byte length of leading ':' prefix */
 	bool is_table_row;         /**< Line is a table row */
 	bool is_footnote_def;      /**< Line is a footnote definition [^...]: */
 	bool is_link_ref_def;      /**< Line is a link reference definition [ref]: url */
@@ -181,6 +185,38 @@ bool md_detect_list(const char *line, size_t len,
 					size_t *out_prefix_len,
 					char *out_bullet, size_t bullet_cap,
 					bool *out_is_task, bool *out_task_checked);
+
+/**
+ * @brief Detect whether a line starts with one or more ':' indentation markers followed by space/tab.
+ *
+ * Matches ': text', ':: text', ': : text', ':\ttext', ': ' while rejecting
+ * ':emoji:' or ':::fence' where ':' is not followed by horizontal whitespace.
+ *
+ * @param line Pointer to line string.
+ * @param len Length in bytes.
+ * @param out_prefix_len Optional output byte length of the full colon+whitespace prefix.
+ * @param out_level Optional output count of ':' levels (>= 1).
+ * @param out_marker Optional output normalized marker string (e.g. ": ", ":: ", ": : ").
+ * @param marker_cap Capacity of out_marker buffer.
+ * @return true if line begins with a valid ':' indentation prefix.
+ */
+bool md_detect_colon_indent(const char *line, size_t len,
+							size_t *out_prefix_len, size_t *out_level,
+							char *out_marker, size_t marker_cap);
+
+/**
+ * @brief Callback returning line text and byte length for a 0-indexed row.
+ */
+typedef const char *(*MdLineFn)(const void *ctx, size_t row, size_t *out_len);
+
+/**
+ * @brief Return true if row is an unindented definition-list term immediately
+ *        followed (across 0+ sibling term lines, with no blank line) by a
+ *        level-1 ':' definition line.
+ */
+bool md_is_def_term_at(MdLineFn get_line, const void *ctx,
+					   size_t row, size_t total_rows,
+					   const MdFenceState *fence_before_row);
 
 /**
  * @brief Lex a single Markdown line using explicit MdFenceState (exact fence char/length matching).

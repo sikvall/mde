@@ -131,21 +131,44 @@ static void xml_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 }
 
 typedef enum {
-	XML_BLK_NONE, XML_BLK_PARA, XML_BLK_LIST, XML_BLK_QUOTE, XML_BLK_TABLE
+	XML_BLK_NONE, XML_BLK_PARA, XML_BLK_LIST, XML_BLK_QUOTE, XML_BLK_TABLE,
+	XML_BLK_DL, XML_BLK_INDENT
 } XmlBlockState;
 
+typedef struct {
+	XmlBlockState blk;
+	size_t indent_level;
+	bool def_open;
+	bool indent_p_open;
+} XmlBlockCtx;
+
 /** @brief Close the currently open XML block element and reset state to XML_BLK_NONE. */
-static void xml_close_block(FILE *f, XmlBlockState *blk)
+static void xml_close_block(FILE *f, XmlBlockCtx *ctx)
 {
-	switch (*blk) {
+	switch (ctx->blk) {
 	case XML_BLK_PARA:  fputs("</paragraph>\n", f);    break;
 	case XML_BLK_LIST:  fputs("  </list>\n", f);       break;
 	case XML_BLK_QUOTE: fputs("  </blockquote>\n", f); break;
 	case XML_BLK_TABLE: fputs("  </table>\n", f);      break;
+	case XML_BLK_DL:
+		if (ctx->def_open) {
+			fputs("</definition>\n", f);
+			ctx->def_open = false;
+		}
+		fputs("  </deflist>\n", f);
+		break;
+	case XML_BLK_INDENT:
+		if (ctx->indent_p_open) {
+			fputs("</paragraph>\n", f);
+			ctx->indent_p_open = false;
+		}
+		fputs("  </indent>\n", f);
+		ctx->indent_level = 0;
+		break;
 	case XML_BLK_NONE:
 	default:            break;
 	}
-	*blk = XML_BLK_NONE;
+	ctx->blk = XML_BLK_NONE;
 }
 
 /** @brief Render a single document node's body lines as structured XML elements. */
@@ -160,7 +183,9 @@ static void export_builtin_xml_body(FILE *f, const ExportDocList *docs, size_t d
 	ExportRefTable refs;
 	export_ref_table_collect(&refs, buf, body_start);
 
-	XmlBlockState blk = XML_BLK_NONE;
+	XmlBlockCtx ctx;
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.blk = XML_BLK_NONE;
 	bool in_code = false;
 	bool code_open = false;
 	char lang[32] = {0};
@@ -175,7 +200,7 @@ static void export_builtin_xml_body(FILE *f, const ExportDocList *docs, size_t d
 		md_parse_line(raw, len, &in_code, lang, sizeof(lang), &pl);
 
 		if (pl.is_code_block && pl.span_count > 0 && pl.spans[0].type == MD_CODE_FENCE) {
-			xml_close_block(f, &blk);
+			xml_close_block(f, &ctx);
 			if (!was_in_code && in_code) {
 				if (lang[0]) {
 					fputs("  <codeblock language=\"", f);
@@ -201,30 +226,57 @@ static void export_builtin_xml_body(FILE *f, const ExportDocList *docs, size_t d
 		}
 
 		if (len == 0 || pl.is_link_ref_def) {
-			if (len == 0) xml_close_block(f, &blk);
+			if (len == 0) xml_close_block(f, &ctx);
 			md_parsed_line_free(&pl);
 			continue;
 		}
 
 		if (pl.header_level > 0) {
-			xml_close_block(f, &blk);
+			xml_close_block(f, &ctx);
 			fprintf(f, "  <heading level=\"%d\">", pl.header_level);
 			xml_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
 			fputs("</heading>\n", f);
 		} else if (pl.is_hrule) {
-			xml_close_block(f, &blk);
+			xml_close_block(f, &ctx);
 			fputs("  <hrule/>\n", f);
 		} else if (pl.is_blockquote) {
-			if (blk != XML_BLK_QUOTE) {
-				xml_close_block(f, &blk);
+			if (ctx.blk != XML_BLK_QUOTE) {
+				xml_close_block(f, &ctx);
 				fputs("  <blockquote>\n", f);
-				blk = XML_BLK_QUOTE;
+				ctx.blk = XML_BLK_QUOTE;
 			}
 			fputs("    <paragraph>", f);
 			xml_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
 			fputs("</paragraph>\n", f);
+		} else if (pl.is_indent) {
+			if (ctx.blk == XML_BLK_DL) {
+				if (ctx.def_open) {
+					fputs("</definition>\n", f);
+					ctx.def_open = false;
+				}
+				if (pl.indent_level > 1) {
+					fprintf(f, "    <definition level=\"%zu\">", pl.indent_level);
+				} else {
+					fputs("    <definition>", f);
+				}
+				xml_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
+				ctx.def_open = true;
+			} else {
+				if (ctx.blk != XML_BLK_INDENT || ctx.indent_level != pl.indent_level) {
+					xml_close_block(f, &ctx);
+					fprintf(f, "  <indent level=\"%zu\">\n", pl.indent_level);
+					ctx.blk = XML_BLK_INDENT;
+					ctx.indent_level = pl.indent_level;
+				} else if (ctx.indent_p_open) {
+					fputs("</paragraph>\n", f);
+					ctx.indent_p_open = false;
+				}
+				fputs("    <paragraph>", f);
+				xml_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
+				ctx.indent_p_open = true;
+			}
 		} else if (pl.is_footnote_def) {
-			xml_close_block(f, &blk);
+			xml_close_block(f, &ctx);
 			const char *raw_fn = "";
 			size_t id_len = 0;
 			if (pl.span_count > 0) {
@@ -236,12 +288,12 @@ static void export_builtin_xml_body(FILE *f, const ExportDocList *docs, size_t d
 			xml_write_spans(f, raw, &pl, 1, pl.span_count, docs, doc_idx, &refs);
 			fputs("</footnote>\n", f);
 		} else if (pl.is_list_item) {
-			if (blk != XML_BLK_LIST) {
-				xml_close_block(f, &blk);
+			if (ctx.blk != XML_BLK_LIST) {
+				xml_close_block(f, &ctx);
 				const char *ltype = pl.is_task ? "task"
 											   : (is_ordered_bullet(raw, len) ? "ordered" : "unordered");
 				fprintf(f, "  <list type=\"%s\">\n", ltype);
-				blk = XML_BLK_LIST;
+				ctx.blk = XML_BLK_LIST;
 			}
 			if (pl.is_task) {
 				fprintf(f, "    <task checked=\"%s\">", pl.task_checked ? "true" : "false");
@@ -258,10 +310,10 @@ static void export_builtin_xml_body(FILE *f, const ExportDocList *docs, size_t d
 				continue;
 			}
 			bool is_hdr = false;
-			if (blk != XML_BLK_TABLE) {
-				xml_close_block(f, &blk);
+			if (ctx.blk != XML_BLK_TABLE) {
+				xml_close_block(f, &ctx);
 				fputs("  <table>\n", f);
-				blk = XML_BLK_TABLE;
+				ctx.blk = XML_BLK_TABLE;
 				if (r + 1 < nlines &&
 					is_table_sep_row(buffer_line(buf, r + 1), buffer_line_len(buf, r + 1))) {
 					is_hdr = true;
@@ -280,21 +332,41 @@ static void export_builtin_xml_body(FILE *f, const ExportDocList *docs, size_t d
 			}
 			fputs("</row>\n", f);
 		} else {
-			if (blk != XML_BLK_PARA) {
-				xml_close_block(f, &blk);
-				fputs("  <paragraph>", f);
-				blk = XML_BLK_PARA;
-			} else {
+			if ((raw[0] == ' ' || raw[0] == '\t') &&
+				((ctx.blk == XML_BLK_DL && ctx.def_open) ||
+				 (ctx.blk == XML_BLK_INDENT && ctx.indent_p_open))) {
 				fputc(' ', f);
+				size_t first_s = export_trim_leading_ws_spans(raw, len, &pl);
+				xml_write_spans(f, raw, &pl, first_s, pl.span_count, docs, doc_idx, &refs);
+			} else if (export_is_def_term_row(buf, r, nlines, was_in_code)) {
+				if (ctx.blk != XML_BLK_DL) {
+					xml_close_block(f, &ctx);
+					fputs("  <deflist>\n", f);
+					ctx.blk = XML_BLK_DL;
+				} else if (ctx.def_open) {
+					fputs("</definition>\n", f);
+					ctx.def_open = false;
+				}
+				fputs("    <term>", f);
+				xml_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
+				fputs("</term>\n", f);
+			} else {
+				if (ctx.blk != XML_BLK_PARA) {
+					xml_close_block(f, &ctx);
+					fputs("  <paragraph>", f);
+					ctx.blk = XML_BLK_PARA;
+				} else {
+					fputc(' ', f);
+				}
+				xml_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
 			}
-			xml_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &refs);
 		}
 
 		md_parsed_line_free(&pl);
 	}
 
 	if (code_open) fputs("</codeblock>\n", f);
-	xml_close_block(f, &blk);
+	xml_close_block(f, &ctx);
 	export_ref_table_free(&refs);
 }
 

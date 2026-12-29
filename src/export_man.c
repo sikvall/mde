@@ -251,7 +251,8 @@ static void man_write_heading_arg(FILE *f, const char *raw, const MdParsedLine *
 }
 
 typedef enum {
-	MAN_BLK_NONE, MAN_BLK_PARA, MAN_BLK_UL, MAN_BLK_OL, MAN_BLK_QUOTE, MAN_BLK_TABLE
+	MAN_BLK_NONE, MAN_BLK_PARA, MAN_BLK_UL, MAN_BLK_OL, MAN_BLK_QUOTE, MAN_BLK_TABLE,
+	MAN_BLK_DL, MAN_BLK_INDENT
 } ManBlockState;
 
 #define MAN_LIST_MAX_DEPTH 16
@@ -261,6 +262,9 @@ typedef struct {
 	size_t depth;
 	size_t indents[MAN_LIST_MAX_DEPTH];
 	size_t ol_nums[MAN_LIST_MAX_DEPTH];
+	size_t colon_depth;
+	bool dl_term_pending;
+	bool dl_has_def;
 } ManBlockCtx;
 
 /** @brief Close the active man block state cleanly before transitioning. */
@@ -271,6 +275,12 @@ static void man_close_block(FILE *f, ManBlockCtx *ctx)
 		ctx->depth--;
 	}
 	ctx->depth = 0;
+	while (ctx->colon_depth > 0) {
+		fputs(".RE\n", f);
+		ctx->colon_depth--;
+	}
+	ctx->dl_term_pending = false;
+	ctx->dl_has_def = false;
 	switch (ctx->blk) {
 	case MAN_BLK_PARA:
 		fputc('\n', f);
@@ -388,6 +398,58 @@ static void export_builtin_man_body(FILE *f, const ExportDocList *docs, size_t d
 			bool line_start = true;
 			man_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &line_start, &refs);
 			fputc('\n', f);
+		} else if (pl.is_indent) {
+			if (ctx.blk == MAN_BLK_DL) {
+				if (pl.indent_level == 1) {
+					while (ctx.colon_depth > 0) {
+						fputs(".RE\n", f);
+						ctx.colon_depth--;
+					}
+					if (ctx.dl_term_pending) {
+						ctx.dl_term_pending = false;
+						ctx.dl_has_def = true;
+					} else {
+						fputs(".IP \"\" 4\n", f);
+					}
+					bool line_start = true;
+					man_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &line_start, &refs);
+					fputc('\n', f);
+				} else {
+					if (ctx.dl_term_pending) {
+						ctx.dl_term_pending = false;
+						ctx.dl_has_def = true;
+					}
+					size_t want_sub = pl.indent_level - 1;
+					while (ctx.colon_depth < want_sub) {
+						fputs(".RS 4\n", f);
+						ctx.colon_depth++;
+					}
+					while (ctx.colon_depth > want_sub) {
+						fputs(".RE\n", f);
+						ctx.colon_depth--;
+					}
+					bool line_start = true;
+					man_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &line_start, &refs);
+					fputc('\n', f);
+				}
+			} else {
+				if (ctx.blk != MAN_BLK_INDENT) {
+					man_close_block(f, &ctx);
+					fputs(".PP\n", f);
+					ctx.blk = MAN_BLK_INDENT;
+				}
+				while (ctx.colon_depth < pl.indent_level) {
+					fputs(".RS 4\n", f);
+					ctx.colon_depth++;
+				}
+				while (ctx.colon_depth > pl.indent_level) {
+					fputs(".RE\n", f);
+					ctx.colon_depth--;
+				}
+				bool line_start = true;
+				man_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &line_start, &refs);
+				fputc('\n', f);
+			}
 		} else if (pl.is_list_item) {
 			ManBlockState want = (!pl.is_task && is_ordered_bullet(raw, len))
 									 ? MAN_BLK_OL : MAN_BLK_UL;
@@ -473,16 +535,32 @@ static void export_builtin_man_body(FILE *f, const ExportDocList *docs, size_t d
 			fputc('\n', f);
 		} else {
 			if (ctx.depth > 0 && (raw[0] == ' ' || raw[0] == '\t')) {
-				size_t lead = 0;
-				while (lead < len && (raw[lead] == ' ' || raw[lead] == '\t')) lead++;
-				size_t first_s = 0;
-				while (first_s < pl.span_count && pl.spans[first_s].end <= lead) first_s++;
-				if (first_s < pl.span_count && pl.spans[first_s].start < lead) {
-					pl.spans[first_s].start = lead;
-				}
+				size_t first_s = export_trim_leading_ws_spans(raw, len, &pl);
 				bool line_start = true;
 				man_write_spans(f, raw, &pl, first_s, pl.span_count, docs, doc_idx, &line_start, &refs);
 				fputc('\n', f);
+			} else if ((raw[0] == ' ' || raw[0] == '\t') &&
+					   (ctx.blk == MAN_BLK_INDENT || (ctx.blk == MAN_BLK_DL && !ctx.dl_term_pending))) {
+				size_t first_s = export_trim_leading_ws_spans(raw, len, &pl);
+				bool line_start = true;
+				man_write_spans(f, raw, &pl, first_s, pl.span_count, docs, doc_idx, &line_start, &refs);
+				fputc('\n', f);
+			} else if (export_is_def_term_row(buf, r, nlines, was_in_code)) {
+				if (ctx.blk != MAN_BLK_DL) {
+					man_close_block(f, &ctx);
+					ctx.blk = MAN_BLK_DL;
+				} else {
+					while (ctx.colon_depth > 0) {
+						fputs(".RE\n", f);
+						ctx.colon_depth--;
+					}
+				}
+				fputs(ctx.dl_term_pending ? ".TQ\n\\fB" : ".TP\n\\fB", f);
+				bool inside = false;
+				man_write_spans(f, raw, &pl, 0, pl.span_count, docs, doc_idx, &inside, &refs);
+				fputs("\\fR\n", f);
+				ctx.dl_term_pending = true;
+				ctx.dl_has_def = false;
 			} else {
 				bool line_start = false;
 				if (ctx.blk != MAN_BLK_PARA) {

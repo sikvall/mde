@@ -38,6 +38,13 @@ static bool is_stripped_inline_marker(MdTokenType type)
 		   type == MD_INLINE_CODE_MARKER;
 }
 
+static const char *renderer_get_buf_line(const void *ctx, size_t row, size_t *out_len)
+{
+	const Buffer *b = (const Buffer *)ctx;
+	if (out_len) *out_len = buffer_line_len(b, row);
+	return buffer_line(b, row);
+}
+
 /** @brief Classify a link URL as external (↗), same-doc anchor (↓), or local file (→). */
 static const char *link_direction_indicator(const char *url, size_t url_len)
 {
@@ -169,6 +176,7 @@ static void render_inline_spans(RenderedLine *rl, const char *raw_line, const Md
 
 		if (md_is_header_marker(sp->type) ||
 			sp->type == MD_BLOCKQUOTE_MARKER ||
+			sp->type == MD_INDENT_MARKER ||
 			is_stripped_inline_marker(sp->type)) {
 			i++;
 			continue;
@@ -273,6 +281,7 @@ static void render_inline_spans_wrapped(RenderedDoc *doc, RenderedLine **current
 		MdSpan *sp = &pl->spans[i];
 		if (md_is_header_marker(sp->type) ||
 			sp->type == MD_BLOCKQUOTE_MARKER ||
+			sp->type == MD_INDENT_MARKER ||
 			is_stripped_inline_marker(sp->type)) {
 			i++;
 			continue;
@@ -833,6 +842,7 @@ void render_document_range(const Buffer *buf, int width, size_t start_row, size_
 	for (size_t row = start_row; row < end_row; ++row) {
 		const char *raw_line = buffer_line(buf, row);
 		size_t raw_len = buffer_line_len(buf, row);
+		MdFenceState fence_before = fence;
 
 		MdParsedLine pl;
 		md_parse_line_state(raw_line, raw_len, &fence, &pl);
@@ -960,6 +970,21 @@ void render_document_range(const Buffer *buf, int width, size_t start_row, size_
 			render_inline_spans_wrapped(out_doc, &rl, row, max_w,
 										"▎ ", 4, COLOR_PAIR(CP_HEADER1) | A_BOLD,
 										2, raw_line, &pl, 0, pl.span_count, false, 0);
+		} else if (pl.is_indent) {
+			RenderedLine *rl = doc_add_line(out_doc, row);
+			size_t pad_spaces = pl.indent_level * 4;
+			if (pad_spaces > 24) pad_spaces = 24;
+			char pad_buf[28];
+			memset(pad_buf, ' ', pad_spaces);
+			pad_buf[pad_spaces] = '\0';
+			if (pad_spaces > 0) {
+				line_add_chunk(rl, pad_buf, pad_spaces, COLOR_PAIR(CP_DEFAULT));
+			}
+			active_list_cont_indent = (int)pad_spaces;
+			int max_w = width > 4 ? (width - 4) : 80;
+			render_inline_spans_wrapped(out_doc, &rl, row, max_w,
+										pad_buf, pad_spaces, COLOR_PAIR(CP_DEFAULT),
+										(int)pad_spaces, raw_line, &pl, 0, pl.span_count, false, 0);
 		} else if (pl.is_footnote_def) {
 			active_list_cont_indent = 0;
 			RenderedLine *rl = doc_add_line(out_doc, row);
@@ -1091,10 +1116,14 @@ void render_document_range(const Buffer *buf, int width, size_t start_row, size_
 												ci, raw_line, &pl, first_span, pl.span_count, false, 0);
 				} else {
 					active_list_cont_indent = 0;
+					bool is_def_term = md_is_def_term_at(renderer_get_buf_line, buf,
+														 row, line_count, &fence_before);
+					attr_t term_attr = is_def_term ? (COLOR_PAIR(CP_BOLD) | A_BOLD) : 0;
 					int max_w = width > 4 ? (width - 4) : 80;
 					render_inline_spans_wrapped(out_doc, &rl, row, max_w,
 												"", 0, COLOR_PAIR(CP_DEFAULT),
-												0, raw_line, &pl, 0, pl.span_count, false, 0);
+												0, raw_line, &pl, 0, pl.span_count,
+												is_def_term, term_attr);
 				}
 			}
 		}
@@ -1158,6 +1187,10 @@ int renderer_get_cursor_vcol(const Buffer *buf, const RenderedDoc *doc, size_t r
 
 	if (pl.is_blockquote) {
 		vcol += 2; /* "▎ " */
+	} else if (pl.is_indent) {
+		size_t pad_spaces = pl.indent_level * 4;
+		if (pad_spaces > 24) pad_spaces = 24;
+		vcol += (int)pad_spaces;
 	} else if (pl.is_code_block) {
 		if (!pl.span_count || pl.spans[0].type != MD_CODE_FENCE) {
 			vcol += 2; /* "│ " */
@@ -1190,6 +1223,7 @@ int renderer_get_cursor_vcol(const Buffer *buf, const RenderedDoc *doc, size_t r
 
 		if (md_is_header_marker(sp->type) ||
 			sp->type == MD_BLOCKQUOTE_MARKER ||
+			sp->type == MD_INDENT_MARKER ||
 			sp->type == MD_LIST_BULLET ||
 			sp->type == MD_TASK_UNCHECKED ||
 			sp->type == MD_TASK_CHECKED ||

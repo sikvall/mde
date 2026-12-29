@@ -7,7 +7,9 @@ md2epub \- native Markdown to EPUB 2/3 e-book converter
 .SH DESCRIPTION
 .B md2epub
 is a native C11 command-line tool that converts CommonMark and extended Markdown
-documents, along with linked local document graphs, into fully compliant EPUB 3 or
+documents (including tables, footnotes, task lists, colon \fB:\fR block
+indentation, and \fITerm\fR / \fB: \fR\fIDefinition\fR definition lists),
+along with linked local document graphs, into fully compliant EPUB 3 or
 legacy EPUB 2.0.1 e-books.
 .PP
 Packaging is performed natively using \fBlibzip\fR, strictly enforcing the Open

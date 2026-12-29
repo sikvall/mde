@@ -46,6 +46,8 @@ typedef struct {
 
 void set_str(char *dst, size_t cap, const char *src);
 bool is_skipped_export_marker(MdTokenType type);
+bool export_is_def_term_row(const Buffer *buf, size_t row, size_t nlines, bool in_code);
+size_t export_trim_leading_ws_spans(const char *raw, size_t len, MdParsedLine *pl);
 bool is_table_sep_row(const char *line, size_t len);
 size_t count_table_cols(const char *line, size_t len);
 size_t parse_table_col_aligns(const char *line, size_t len, TableAlign *out_aligns, size_t cap);

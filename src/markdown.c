@@ -32,6 +32,9 @@ void md_parsed_line_init(MdParsedLine *pl)
 	pl->is_footnote_def = false;
 	pl->is_link_ref_def = false;
 	pl->is_blockquote = false;
+	pl->is_indent = false;
+	pl->indent_level = 0;
+	pl->indent_prefix_len = 0;
 	pl->is_table_row = false;
 	pl->code_lang[0] = '\0';
 }
@@ -154,6 +157,122 @@ bool md_detect_list(const char *line, size_t len,
 		}
 	}
 
+	return false;
+}
+
+/** @brief Detect leading ':' indentation / definition marker(s) followed by space or tab. */
+bool md_detect_colon_indent(const char *line, size_t len,
+							size_t *out_prefix_len, size_t *out_level,
+							char *out_marker, size_t marker_cap)
+{
+	if (!line || len == 0) return false;
+
+	size_t indent = 0;
+	while (indent < len && (line[indent] == ' ' || line[indent] == '\t')) indent++;
+	if (indent >= len || line[indent] != ':') return false;
+
+	size_t pos = indent;
+	size_t total_level = 0;
+	size_t valid_end = 0;
+	size_t last_colon = indent;
+
+	while (pos < len && line[pos] == ':') {
+		size_t cstart = pos;
+		while (pos < len && line[pos] == ':') pos++;
+		size_t seg_colons = pos - cstart;
+
+		/* Require horizontal whitespace after each ':' run to reject :emoji: and :::div */
+		if (pos >= len || (line[pos] != ' ' && line[pos] != '\t')) {
+			break;
+		}
+		last_colon = pos - 1;
+		while (pos < len && (line[pos] == ' ' || line[pos] == '\t')) pos++;
+
+		total_level += seg_colons;
+		valid_end = pos;
+	}
+
+	if (total_level == 0) return false;
+
+	if (out_prefix_len) *out_prefix_len = valid_end;
+	if (out_level) *out_level = total_level;
+	if (out_marker && marker_cap > 0) {
+		size_t core_len = (last_colon + 1) - indent;
+		if (core_len + 2 <= marker_cap) {
+			memcpy(out_marker, line + indent, core_len);
+			out_marker[core_len] = ' ';
+			out_marker[core_len + 1] = '\0';
+		} else if (marker_cap >= 2) {
+			size_t copy = marker_cap - 2;
+			memcpy(out_marker, line + indent, copy);
+			out_marker[copy] = ' ';
+			out_marker[copy + 1] = '\0';
+		} else {
+			out_marker[0] = '\0';
+		}
+	}
+	return true;
+}
+
+static bool is_setext_h1_line(const char *s, size_t len)
+{
+	size_t count = 0;
+	for (size_t i = 0; i < len; ++i) {
+		if (s[i] == '=') count++;
+		else if (s[i] != ' ' && s[i] != '\t' && s[i] != '\r') return false;
+	}
+	return count >= 3;
+}
+
+static bool is_plain_unindented_term_line(const char *line, size_t len, MdFenceState *io_fence)
+{
+	if (!line) return false;
+	while (len > 0 && line[len - 1] == '\r') len--;
+	if (len == 0 || line[0] == ' ' || line[0] == '\t') return false;
+	if (is_setext_h1_line(line, len)) return false;
+
+	MdParsedLine pl;
+	md_parse_line_state(line, len, io_fence, &pl);
+	bool ok = (!pl.is_code_block && !pl.is_hrule && pl.header_level == 0 &&
+			   !pl.is_blockquote && !pl.is_indent && !pl.is_list_item &&
+			   !pl.is_table_row && !pl.is_footnote_def && !pl.is_link_ref_def);
+	md_parsed_line_free(&pl);
+	return ok;
+}
+
+/** @brief Return true if row is an unindented definition-list term followed by a level-1 ':' line. */
+bool md_is_def_term_at(MdLineFn get_line, const void *ctx,
+					   size_t row, size_t total_rows,
+					   const MdFenceState *fence_before_row)
+{
+	if (!get_line || row + 1 >= total_rows) return false;
+	if (fence_before_row && fence_before_row->in_code_block) return false;
+
+	MdFenceState st;
+	if (fence_before_row) st = *fence_before_row;
+	else memset(&st, 0, sizeof(st));
+
+	size_t len0 = 0;
+	const char *line0 = get_line(ctx, row, &len0);
+	if (!is_plain_unindented_term_line(line0, len0, &st)) return false;
+
+	size_t max_lookahead = (row + 8 < total_rows) ? (row + 8) : (total_rows - 1);
+	for (size_t k = row + 1; k <= max_lookahead; ++k) {
+		size_t lenk = 0;
+		const char *linek = get_line(ctx, k, &lenk);
+		if (!linek) return false;
+		while (lenk > 0 && linek[lenk - 1] == '\r') lenk--;
+		if (lenk == 0) return false;
+
+		MdFenceState probe_st = st;
+		MdParsedLine plk;
+		md_parse_line_state(linek, lenk, &probe_st, &plk);
+		bool is_lvl1_def = (!plk.is_code_block && plk.is_indent && plk.indent_level == 1);
+		md_parsed_line_free(&plk);
+		if (is_lvl1_def) return true;
+
+		if (!is_plain_unindented_term_line(linek, lenk, &st)) return false;
+	}
 	return false;
 }
 
@@ -785,7 +904,14 @@ static void md_tokenize_code_line(const char *line, size_t len, const char *lang
 			md_parsed_line_add_span(out_line, ws, len, MD_CODE_COMMENT);
 			return;
 		}
-		if (ws + 1 < len && (line[ws] == '-' || line[ws] == '*' || line[ws] == '+') && line[ws + 1] == ' ') {
+		size_t md_colon_pref = 0;
+		if (md_detect_colon_indent(line, len, &md_colon_pref, NULL, NULL, 0)) {
+			emit_code_plain(out_line, &plain_start, ws);
+			md_parsed_line_add_span(out_line, ws, md_colon_pref, MD_CODE_TYPE);
+			i = md_colon_pref;
+			plain_start = i;
+		}
+		if (i == 0 && ws + 1 < len && (line[ws] == '-' || line[ws] == '*' || line[ws] == '+') && line[ws + 1] == ' ') {
 			emit_code_plain(out_line, &plain_start, ws);
 			md_parsed_line_add_span(out_line, ws, ws + 1, MD_CODE_TYPE);
 			i = ws + 1;
@@ -1190,6 +1316,21 @@ void md_parse_line_state(const char *line, size_t len,
 		md_parsed_line_add_span(out_line, 0, b_end, MD_BLOCKQUOTE_MARKER);
 		if (b_end < len) {
 			parse_inlines(line + b_end, len - b_end, b_end, out_line, MD_BLOCKQUOTE_TEXT);
+		}
+		return;
+	}
+
+	/* Colon indentation / definition: : */
+	size_t colon_prefix_len = 0;
+	size_t colon_level = 0;
+	if (md_detect_colon_indent(line, len, &colon_prefix_len, &colon_level, NULL, 0)) {
+		out_line->is_indent = true;
+		out_line->indent_level = colon_level;
+		out_line->indent_prefix_len = colon_prefix_len;
+		md_parsed_line_add_span(out_line, 0, colon_prefix_len, MD_INDENT_MARKER);
+		if (colon_prefix_len < len) {
+			parse_inlines(line + colon_prefix_len, len - colon_prefix_len,
+						  colon_prefix_len, out_line, MD_TEXT);
 		}
 		return;
 	}

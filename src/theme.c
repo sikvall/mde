@@ -497,6 +497,11 @@ attr_t theme_token_attr(MdTokenType type, bool is_active_line)
 	case MD_BLOCKQUOTE_TEXT:
 		return COLOR_PAIR(CP_BLOCKQUOTE);
 
+	case MD_INDENT_MARKER:
+		return is_active_line
+			? (COLOR_PAIR(CP_HEADER3) | A_BOLD)
+			: (COLOR_PAIR(CP_MARKER) | A_DIM);
+
 	case MD_LIST_BULLET:
 		return is_active_line
 			? (COLOR_PAIR(CP_HEADER2) | A_BOLD)

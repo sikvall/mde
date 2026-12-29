@@ -29,7 +29,7 @@
 ```bash
 ./configure          # Detect C11 compiler, ncursesw, libzip, and generate Makefile
 make                 # Build binaries -> bin/mde, bin/md2epub (objects in obj/ with .d deps)
-make check           # Build & run C11 unit test suite -> bin/test_runner (989 assertions)
+make check           # Build & run C11 unit test suite -> bin/test_runner (1084 assertions)
 make fuzz            # Build & run automated lexer/UTF-8 fuzz harness -> bin/fuzz_runner
 python3 tests/test_cli_pty.py  # Run non-interactive CLI, EPUB, and PTY smoke tests
 make sanitize        # Build and test with AddressSanitizer & UBSan
@@ -98,7 +98,7 @@ mde/
 │   ├── ui_dialog_*.c         # Modals: file, help, export, metadata, outline, settings, stats
 │   └── main.c                # Event loop, CLI parsing, signal handling, key & mouse dispatch
 └── tests/
-    ├── test_runner.c         # C11 unit test suite (989 assertions)
+    ├── test_runner.c         # C11 unit test suite (1084 assertions)
     ├── fuzz_runner.c         # Automated Markdown lexer & UTF-8 fuzz harness (make fuzz)
     └── test_cli_pty.py       # Non-interactive CLI, EPUB, and PTY smoke test suite
 ```
@@ -109,7 +109,7 @@ mde/
 
 - **Buffer, Undo & Backups (`buffer.c`, `undo.c`, `backup.c`)**: Dynamic line array with `Buffer.has_crlf_endings` and shared `buffer_write_stream()` preserving CRLF/LF and trailing empty lines. Saves and backups write to sibling temp files (`mkstemp`), preserve permissions, refuse symlinks, and atomically `rename()`. `buffer_file_changed_on_disk()` tracks nanosecond `mtime`, size, inode, and device IDs for background reload detection. Undo actions use monotonic group IDs separating typing batches, cursor moves, and composite edits.
 - **Configuration (`config.c`)**: Loads and persists settings (`wrap_mode`, `wrap_col`, `tab_size`, `make_backup`, `view_mode`, `show_keybindings`) in `~/.config/mde/config` (or `$XDG_CONFIG_HOME/mde/config`, falling back to `~/.mde/config`).
-- **Markdown Lexer & Renderer (`markdown.c`, `renderer.c`)**: Single-pass streaming line lexer with explicit `MdFenceState` fence matching, intraword `_` rules, balanced URL parentheses, `$O(N)$` delimiter bounds, and `md_slugify_heading()`. `render_document_range()` renders viewport-scoped previews on large (`>1000`-line) files with responsive wrapping, aligned Unicode box tables, and synchronized cursor mapping (`renderer_get_cursor_vcol`).
+- **Markdown Lexer & Renderer (`markdown.c`, `renderer.c`)**: Single-pass streaming line lexer with explicit `MdFenceState` fence matching, colon (`:` / `::` / `: :`) block indentation and definition-term detection (`md_detect_colon_indent`, `md_is_def_term_at`), intraword `_` rules, balanced URL parentheses, `O(N)` delimiter bounds, and `md_slugify_heading()`. `render_document_range()` renders viewport-scoped previews on large (`>1000`-line) files with responsive wrapping, aligned Unicode box tables, and synchronized cursor mapping (`renderer_get_cursor_vcol`).
 - **Editor & Soft-Wrap Geometry (`editor.c`, `editor_link.c`, `editor_search.c`)**: Shared visual-wrap helpers (`editor_line_visual_rows`, `editor_soft_wrap_locate`, `editor_soft_wrap_col_to_byte`, `scroll_subline`) and `tab_size`-aware column math keep editor navigation, rendering, column ruler, and mouse clicks aligned 1:1.
 - **Native Exporters & EPUB Engine (`export*.c`, `md2epub_main.c`)**: Built-in C11 converters for HTML5, XML, LaTeX, Man, and EPUB 2/3 (strict OCF `mimetype` at offset 0, two-pass cross-chapter link/footnote resolution, YAML front-matter parsing, and canonical image bundling via `libzip`).
 - **TUI & Modals (`ui.c`, `ui_dialog_*.c`, `main.c`)**: Wide-character `ncursesw` UI with `attr_set` attribute safety, OSC 52 mouse clipboard integration, bracketed paste, `KEY_RESIZE` handling, and staging-buffer bottom prompts.

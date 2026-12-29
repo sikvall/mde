@@ -867,6 +867,7 @@ bool is_skipped_export_marker(MdTokenType type)
 {
 	return md_is_header_marker(type) ||
 		   type == MD_BLOCKQUOTE_MARKER ||
+		   type == MD_INDENT_MARKER ||
 		   type == MD_LIST_BULLET ||
 		   type == MD_TASK_UNCHECKED ||
 		   type == MD_TASK_CHECKED ||
@@ -876,6 +877,34 @@ bool is_skipped_export_marker(MdTokenType type)
 		   type == MD_STRIKE_MARKER ||
 		   type == MD_INLINE_CODE_MARKER ||
 		   type == MD_TABLE_BORDER || type == MD_FOOTNOTE_DEF;
+}
+
+static const char *export_get_buf_line(const void *ctx, size_t row, size_t *out_len)
+{
+	const Buffer *b = (const Buffer *)ctx;
+	if (out_len) *out_len = buffer_line_len(b, row);
+	return buffer_line(b, row);
+}
+
+bool export_is_def_term_row(const Buffer *buf, size_t row, size_t nlines, bool in_code)
+{
+	if (!buf || in_code || row + 1 >= nlines) return false;
+	MdFenceState st;
+	memset(&st, 0, sizeof(st));
+	return md_is_def_term_at(export_get_buf_line, buf, row, nlines, &st);
+}
+
+size_t export_trim_leading_ws_spans(const char *raw, size_t len, MdParsedLine *pl)
+{
+	if (!raw || !pl) return 0;
+	size_t lead = 0;
+	while (lead < len && (raw[lead] == ' ' || raw[lead] == '\t')) lead++;
+	size_t first_s = 0;
+	while (first_s < pl->span_count && pl->spans[first_s].end <= lead) first_s++;
+	if (first_s < pl->span_count && pl->spans[first_s].start < lead) {
+		pl->spans[first_s].start = lead;
+	}
+	return first_s;
 }
 
 /**

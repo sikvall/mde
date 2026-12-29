@@ -140,6 +140,12 @@ int main(void) {
 > "Simplicity is prerequisite for reliability."
 > — Edsger W. Dijkstra
 
+: Colon (`: `) lines indent cleanly by 4 spaces per level without a quote bar.
+:: Double colons (`:: ` or `: : `) nest a second indentation level.
+
+Definition Term
+: Placing a term directly above `: ` creates a definition list (`<dl>/<dt>/<dd>`).
+
 ---
 
 ## Keyboard Shortcuts Reference

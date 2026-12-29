@@ -63,7 +63,7 @@ static void print_usage(const char *prog)
 	printf("  Alt+6            Copy (selection or line)\n");
 	printf("  Alt+A / Ctrl+6   Set or unset selection mark (also Ctrl+Space)\n");
 	printf("  Alt+U / Alt+E    Undo / Redo\n");
-	printf("  Alt+Q / Alt+J    Reflow paragraph, list, quote, footnote, or table (soft unflow if no wrap col)\n");
+	printf("  Alt+Q / Alt+J    Reflow paragraph, list, ':' indent, quote, footnote, or table (soft unflow if no wrap col)\n");
 	printf("  Ctrl+C           Display cursor location (Cancel in prompts)\n");
 	printf("  Ctrl+/ / Alt+G   Go to line and optional column (also Alt+:)\n");
 	printf("  Alt+M / F11 / ^] Jump to matching bracket or Markdown delimiter (also Alt+])\n");
@@ -91,7 +91,7 @@ static void print_usage(const char *prog)
 	printf("  Alt+C / Alt+`    Insert inline code markers (`) or wrap selection\n");
 	printf("  Alt+S / Alt+~    Insert strikethrough markers (~~) or wrap selection\n");
 	printf("  Alt+# / Alt+0-5  Cycle or toggle ATX heading level (H1-H6)\n");
-	printf("  Enter            Smart list / task continuation\n");
+	printf("  Enter            Smart list, task, and ':' indentation continuation\n");
 	printf("  Tab / Shift+Tab  Indent / Unindent line or selection; navigate cells inside tables\n");
 	printf("  Ins              Toggle Insert / Overwrite mode\n");
 }

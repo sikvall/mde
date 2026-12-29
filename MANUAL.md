@@ -181,12 +181,29 @@ plain line into `- [ ] `):
 - [x] Opened `MANUAL.md` in `mde`
 - [ ] Try pressing `Ctrl+T` on this line to check it off!
 
-### Blockquotes & Code Blocks
+### Blockquotes, Colon Indentation, Definition Lists & Code Blocks
 
 > A single-level blockquote renders with a vertical bar in preview.
 >
 > > Nested blockquotes (`> >`) preserve their exact nesting prefix
 > > even when reflowed with `M-q`.
+
+Leading `:` markers (followed by a space or tab) indent blocks cleanly
+without a vertical quote bar (4 spaces per `:` level in preview).
+Pressing **`Enter`** auto-continues the `: ` (or `:: `) prefix, and
+pressing **`Enter`** on an empty `: ` line exits indentation mode:
+
+: Single-level indented paragraph using `: `.
+:: Double-indented paragraph using `:: ` (or `: : `).
+
+Placing an unindented term line immediately above `: Definition` creates
+a **Definition List** (`<dl>/<dt>/<dd>` in HTML/EPUB, `description` in
+LaTeX, `.TP` in UNIX man pages):
+
+Markdown
+: A lightweight plain-text markup language.
+mde
+: A full-screen C11 terminal Markdown editor.
 
 Fenced code blocks use triple backticks (```` ``` ````) or tildes
 (`~~~`) with an optional language tag:
@@ -234,6 +251,8 @@ cursor — or every reflowable block inside an active selection:
     line)
   - Single and nested blockquotes (including lists, footnotes, and
     tables inside blockquotes)
+  - Colon-indented blocks (`: `, `:: `, `: : `) and definition lists
+    (`Term` followed by `: Definition`)
   - Footnote definitions (`[^note]: ...` with 4-space continuation
     indent)
   - Markdown pipe tables (realigning columns and `:---:` markers)
