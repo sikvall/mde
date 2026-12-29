@@ -1,13 +1,19 @@
 # mde — Project Overview & Developer Guide
 
-> Current release: **v0.3.1** (2026-12-13) — pure C11 codebase compiling warning-free with `gcc`, `ncursesw`, and `libzip`.
-> See [`CHANGELOG.md`](CHANGELOG.md) for release history and [`PLAN.md`](PLAN.md) for prioritized upcoming work.
+> Current release: **v0.3.1** (2026-12-13) — pure C11 codebase
+> compiling warning-free with `gcc`, `ncursesw`, and `libzip`.  See
+> [`CHANGELOG.md`](CHANGELOG.md) for release history and
+> [`PLAN.md`](PLAN.md) for prioritized upcoming work.
 
 ---
 
 ## 1. What `mde` Is
 
-**mde** ("Markdown Editor") is a full-screen, text-mode (TUI) editor specialized for writing, navigating, previewing, and publishing Markdown (`.md`) documents. It is written in **pure C11** on top of **`ncursesw`** and **`libzip`**, with Pandoc supported only as an optional external export engine.
+**mde** ("Markdown Editor") is a full-screen, text-mode (TUI) editor
+specialized for writing, navigating, previewing, and publishing
+Markdown (`.md`) documents. It is written in **pure C11** on top of
+**`ncursesw`** and **`libzip`**, with Pandoc supported only as an
+optional external export engine.
 
 - **Author / owner:** Täpp Anders Sikvall
 - **Repository:** `git@github.com:sikvall/mde.git` (branch `main`)
