@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Reassigned keybindings for clarity and ergonomics: `Ctrl+O` now opens the file browser (was Write Out), `Ctrl+W` now opens Write Out / Save As (was Search forward), `Ctrl+F` now triggers Find / Search forward (replacing the duplicate right-arrow alias), and `Ctrl+R` now opens Search & Replace (keeping `Alt+R` and `Ctrl+\` as aliases); updated the metadata file-browser shortcut from `^R` to `^O` (`F6` unchanged), bottom shortcut hint bars, online help, man page, and documentation.
 - Added support for leading `:` block indentation (`: `, `:: `, `: : ` followed by space or tab, rejecting `:emoji:` at line start) and definition lists (`Term` followed by `: Definition`) across the lexer, theme highlighter, preview renderer (4 spaces per `:` level and bold terms), cursor column mapper, Smart Enter continuation/exit, soft/hard-wrap hanging indentation, `M-q` smart reflow, and all built-in exporters (HTML5, EPUB 2/3, LaTeX, UNIX `man(7)`, and XML).
 - Added background file-change detection (`MDE_FILE_WATCH_INTERVAL_MS` = 250 ms) using nanosecond `mtime`, size, inode, and device tracking (`buffer_file_changed_on_disk()` / `buffer_refresh_disk_stat()`).
 - Added silent reload (`editor_reload()`) when the open file changes externally while the buffer is clean, preserving active view mode, scroll offsets, and cursor position (tracking the cursor line even when lines are inserted or deleted above it, and clamping safely to UTF-8 boundaries).

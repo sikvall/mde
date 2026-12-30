@@ -54,10 +54,10 @@ static void print_usage(const char *prog)
 	printf("  Ctrl+G / F1      Get Help overlay (Cheat Sheet, Markdown Guide & User Guide)\n");
 	printf("  Ctrl+X           Exit editor (prompts if unsaved)\n");
 	printf("  Ctrl+S           Save current file\n");
-	printf("  Ctrl+O           Write Out (Save As file dialogue)\n");
-	printf("  Ctrl+R           Read / Open file dialogue\n");
-	printf("  Ctrl+W / Ctrl+Q  Where Is / Where Was (Search fwd/bwd; Alt+C:Case, Alt+X:Regex)\n");
-	printf("  Ctrl+\\ / Alt+R   Search and Replace (Yes / No / All)\n");
+	printf("  Ctrl+O           Open file dialogue\n");
+	printf("  Ctrl+W           Write Out (Save As file dialogue)\n");
+	printf("  Ctrl+F / Ctrl+Q  Find forward / Search backward (Alt+C:Case, Alt+X:Regex)\n");
+	printf("  Ctrl+R / Alt+R   Search and Replace (Yes / No / All; also Ctrl+\\)\n");
 	printf("  Alt+W / F3       Repeat search (Shift+F3 repeats backward)\n");
 	printf("  Ctrl+K / Ctrl+U  Cut (selection or line) / Paste (Uncut)\n");
 	printf("  Alt+6            Copy (selection or line)\n");
@@ -71,7 +71,7 @@ static void print_usage(const char *prog)
 	printf("  Ctrl+Y / Ctrl+V  Previous Page / Next Page\n");
 	printf("  Ctrl+A / Ctrl+E  Beginning / End of line\n");
 	printf("  Ctrl+Left/Right  Jump backward / forward by word\n");
-	printf("  Ctrl+B/F/P/N     Move Left / Right / Up / Down\n");
+	printf("  Ctrl+B/P/N       Move Left / Up / Down (or Arrow keys)\n");
 	printf("  Ctrl+H / Ctrl+D  Backspace / Delete character\n");
 	printf("  Ctrl+L           Refresh screen\n");
 	printf("  F2 / Alt+P       Cycle View Mode (Split / In-place / Preview)\n");
@@ -364,6 +364,8 @@ static bool dispatch_clicked_hint(const char *key, char *search_buf, size_t sear
 		handle_key_event(CTRL_KEY('g'), search_buf, search_cap, last_search_forward);
 	} else if (strcmp(key, "^W") == 0) {
 		handle_key_event(CTRL_KEY('w'), search_buf, search_cap, last_search_forward);
+	} else if (strcmp(key, "^F") == 0) {
+		handle_key_event(CTRL_KEY('f'), search_buf, search_cap, last_search_forward);
 	} else if (strcmp(key, "^K") == 0) {
 		handle_key_event(CTRL_KEY('k'), search_buf, search_cap, last_search_forward);
 	} else if (strcmp(key, "^U") == 0) {
@@ -855,13 +857,7 @@ static void handle_key_event(int ch, char *search_buf, size_t search_cap,
 			editor_save(&g_editor, NULL);
 		}
 	} else if (ch == CTRL_KEY('o')) {
-		/* Write Out / Save As file dialog (Nano ^O) */
-		char save_path[PATH_MAX];
-		if (ui_file_dialog(&g_editor, FILE_DIALOG_SAVE_AS, save_path, sizeof(save_path))) {
-			editor_save(&g_editor, save_path);
-		}
-	} else if (ch == CTRL_KEY('r')) {
-		/* Read / Open file dialog (Nano ^R) */
+		/* Open file dialog (^O) */
 		char open_path[PATH_MAX];
 		if (ui_file_dialog(&g_editor, FILE_DIALOG_OPEN, open_path, sizeof(open_path))) {
 			if (confirm_switch_file(open_path)) {
@@ -870,11 +866,17 @@ static void handle_key_event(int ch, char *search_buf, size_t search_cap,
 				}
 			}
 		}
+	} else if (ch == CTRL_KEY('w')) {
+		/* Write Out / Save As file dialog (^W) */
+		char save_path[PATH_MAX];
+		if (ui_file_dialog(&g_editor, FILE_DIALOG_SAVE_AS, save_path, sizeof(save_path))) {
+			editor_save(&g_editor, save_path);
+		}
 	} else if (ch == CTRL_KEY('g') || ch == KEY_F(1)) {
 		/* Get Help overlay (Nano ^G / F1) */
 		ui_show_help(&g_editor);
-	} else if (ch == CTRL_KEY('w')) {
-		/* Where Is: Search forward (Nano ^W) */
+	} else if (ch == CTRL_KEY('f')) {
+		/* Find: Search forward (^F) */
 		if (ui_prompt(&g_editor, "Search", search_buf, search_cap)) {
 			*last_search_forward = true;
 			editor_search_find_next(&g_editor, search_buf, true);
@@ -882,15 +884,15 @@ static void handle_key_event(int ch, char *search_buf, size_t search_cap,
 			g_editor.search_active = false;
 		}
 	} else if (ch == CTRL_KEY('q')) {
-		/* Where Was: Search backward (Nano ^Q) */
+		/* Search backward (^Q) */
 		if (ui_prompt(&g_editor, "Search Backward", search_buf, search_cap)) {
 			*last_search_forward = false;
 			editor_search_find_next(&g_editor, search_buf, false);
 		} else {
 			g_editor.search_active = false;
 		}
-	} else if (ch == CTRL_KEY('\\')) {
-		/* Search and Replace (Nano ^\) */
+	} else if (ch == CTRL_KEY('r') || ch == CTRL_KEY('\\')) {
+		/* Search and Replace (^R / ^\) */
 		ui_search_and_replace(&g_editor, search_buf, search_cap);
 	} else if (ch == KEY_F(3)) {
 		if (search_buf[0]) {
@@ -953,7 +955,7 @@ static void handle_key_event(int ch, char *search_buf, size_t search_cap,
 		erase();
 	} else if (ch == KEY_LEFT || ch == CTRL_KEY('b')) {
 		editor_move_left(&g_editor);
-	} else if (ch == KEY_RIGHT || ch == CTRL_KEY('f')) {
+	} else if (ch == KEY_RIGHT) {
 		editor_move_right(&g_editor);
 	} else if (ch == KEY_UP || ch == CTRL_KEY('p')) {
 		editor_move_up(&g_editor);

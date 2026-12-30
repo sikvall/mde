@@ -717,8 +717,8 @@ static const ShortcutHintRow s_hint_rows_edit[5] = {
 		"FILE",
 		{
 			{ "^S",  "Save" },
-			{ "^O",  "Save As" },
-			{ "^R",  "Open" },
+			{ "^W",  "Save As" },
+			{ "^O",  "Open" },
 			{ "F5",  "Export" },
 			{ "^X",  "Exit" },
 			{ "^G",  "Help" }
@@ -760,9 +760,9 @@ static const ShortcutHintRow s_hint_rows_edit[5] = {
 	{
 		"MISC",
 		{
-			{ "^W",  "Find" },
+			{ "^F",  "Find" },
 			{ "F3",  "Next" },
-			{ "M-R", "Replace" },
+			{ "^R",  "Replace" },
 			{ "F2",  "View" },
 			{ "M-D", "Stats" },
 			{ "F10", "Hints" }
@@ -809,7 +809,7 @@ static const ShortcutHintRow s_hint_rows_preview[5] = {
 	{
 		"FIND",
 		{
-			{ "^W",  "Find" },
+			{ "^F",  "Find" },
 			{ "F3",  "Next" },
 			{ "M-G", "Go Line" },
 			{ "^C",  "Cursor" },
@@ -820,9 +820,9 @@ static const ShortcutHintRow s_hint_rows_preview[5] = {
 	{
 		"FILE",
 		{
-			{ "^R",  "Open" },
+			{ "^O",  "Open" },
 			{ "^S",  "Save" },
-			{ "^O",  "Save As" },
+			{ "^W",  "Save As" },
 			{ "M-I", "Meta" },
 			{ "F4",  "Wrap" },
 			{ "F10", "Hints" }
@@ -847,7 +847,7 @@ static const ShortcutHintRow s_hint_rows_preview[5] = {
 			{ "M-Q", "Reflow" },
 			{ "F6",  "Link" },
 			{ "M-M", "Jump" },
-			{ "M-R", "Replace" }
+			{ "^R",  "Replace" }
 		}
 	}
 };

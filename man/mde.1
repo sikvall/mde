@@ -100,12 +100,12 @@ Exit mde. Prompts to save or discard if unsaved changes exist.
 Save current file directly. Opens the Write Out dialogue if the buffer is untitled.
 .TP
 .B Ctrl+O
+Open interactive file dialogue to browse directories and open a file.
+.TP
+.B Ctrl+W
 Write Out (Save As) interactive file dialogue to browse directories and select or
 type the destination file name. Displays an explicit overwrite confirmation
 warning (\fBY\fR/\fBN\fR) if the target file already exists.
-.TP
-.B Ctrl+R
-Read / Open interactive file dialogue to browse directories and open a file.
 .TP
 .BR F5 " or " Alt+X
 Open the interactive Export Menu to export the current Markdown document to
@@ -211,12 +211,12 @@ Clear active selection mark, or cancel prompts and dialogs.
 Display current cursor location (line, column, percentage, words, characters);
 also cancels active prompts and dialogs.
 .TP
-.BR Ctrl+W " / " Ctrl+Q
-Where Is (search forward) and Where Was (search backward) in the document.
+.BR Ctrl+F " / " Ctrl+Q
+Find (search forward) and search backward in the document.
 Inside any search prompt, press \fBAlt+C\fR to toggle case-sensitive matching
 and \fBAlt+X\fR to toggle POSIX Extended Regular Expression (\fBERE\fR) search.
 .TP
-.BR Ctrl+\e " or " Alt+R
+.BR Ctrl+R " / " Alt+R " / " Ctrl+\e
 Interactive Search and Replace (\fBY\fRes / \fBN\fRo / \fBA\fRll / Cancel),
 honoring case-sensitive and regex toggles.
 .TP
@@ -277,8 +277,8 @@ Scroll viewport up (Previous Page) or down (Next Page).
 .BR Ctrl+Home " / " Alt+\e " and " Ctrl+End " / " Alt+/
 Jump to the first or last line of the document.
 .TP
-.BR Ctrl+B " / " Ctrl+F " / " Ctrl+P " / " Ctrl+N
-Move cursor Left, Right, Up, or Down (equivalent to arrow keys).
+.BR Ctrl+B " / " Ctrl+P " / " Ctrl+N
+Move cursor Left, Up, or Down (equivalent to arrow keys).
 .TP
 .BR Ctrl+H " / " Backspace " and " Ctrl+D " / " Del
 Delete character before cursor or under cursor.
@@ -322,7 +322,7 @@ metadata fields:
 .IP \(bu 2
 \fBDescription\fR (abstract / summary)
 .IP \(bu 2
-\fBCover Picture\fR (path to cover image; press \fB^R\fR or \fBF6\fR to browse files)
+\fBCover Picture\fR (path to cover image; press \fB^O\fR or \fBF6\fR to browse files)
 .IP \(bu 2
 \fBCustom CSS\fR (path to custom stylesheet)
 .PP

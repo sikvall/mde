@@ -28,8 +28,8 @@ typedef struct {
 static const HelpEntry s_editor_help[] = {
 	{ HELP_LINE_SECTION, "FILE & SESSION (NANO-COMPATIBLE)", NULL },
 	{ HELP_LINE_ITEM, "Ctrl+S", "Save current document to disk" },
-	{ HELP_LINE_ITEM, "Ctrl+O", "Write Out (Save As file dialogue)" },
-	{ HELP_LINE_ITEM, "Ctrl+R", "Read / Open file dialogue to browse & open" },
+	{ HELP_LINE_ITEM, "Ctrl+O", "Open file dialogue to browse & open" },
+	{ HELP_LINE_ITEM, "Ctrl+W", "Write Out (Save As file dialogue)" },
 	{ HELP_LINE_ITEM, "F5 / Alt+X", "Open Export Menu (HTML, XML, EPUB, LaTeX, Man, PDF)" },
 	{ HELP_LINE_ITEM, "Ctrl+X", "Exit editor (prompts if unsaved changes)" },
 	{ HELP_LINE_ITEM, "Alt+D", "Document & selection statistics popover" },
@@ -74,8 +74,8 @@ static const HelpEntry s_editor_help[] = {
 	{ HELP_LINE_ITEM, "Shift+Tab / Alt+{", "Unindent line/selection (or prev cell inside tables)" },
 	{ HELP_LINE_BLANK, NULL, NULL },
 	{ HELP_LINE_SECTION, "SEARCH & NAVIGATION", NULL },
-	{ HELP_LINE_ITEM, "Ctrl+W / Ctrl+Q", "Search forward / backward (M-C:Case, M-X:Regex)" },
-	{ HELP_LINE_ITEM, "Ctrl+\\ / Alt+R", "Search and Replace (Yes / No / All)" },
+	{ HELP_LINE_ITEM, "Ctrl+F / Ctrl+Q", "Find forward / Search backward (M-C:Case, M-X:Regex)" },
+	{ HELP_LINE_ITEM, "Ctrl+R / Alt+R", "Search and Replace (Yes / No / All; also Ctrl+\\)" },
 	{ HELP_LINE_ITEM, "Alt+W / F3 / S-F3", "Repeat search (forward / last dir / backward)" },
 	{ HELP_LINE_ITEM, "F9 / Alt+T", "Open Document Outline (jump to H1-H6 heading)" },
 	{ HELP_LINE_ITEM, "Alt+V", "Validate local file links & #heading anchors" },
@@ -88,7 +88,7 @@ static const HelpEntry s_editor_help[] = {
 	{ HELP_LINE_ITEM, "Ctrl+Y / PgUp", "Previous Page (scroll up)" },
 	{ HELP_LINE_ITEM, "Ctrl+V / PgDn", "Next Page (scroll down)" },
 	{ HELP_LINE_ITEM, "Ctrl+Home / End", "Jump to first / last line of document (also Alt+\\ / Alt+/)" },
-	{ HELP_LINE_ITEM, "^B / ^F / ^P / ^N", "Move Left / Right / Up / Down (or Arrows)" }
+	{ HELP_LINE_ITEM, "^B / ^P / ^N", "Move Left / Up / Down (or Arrow keys)" }
 };
 
 static const HelpEntry s_markdown_help[] = {
@@ -160,7 +160,7 @@ static const HelpEntry s_user_guide[] = {
 	{ HELP_LINE_TEXT, "Press M-q anywhere inside a table to realign all columns and markers.", NULL },
 	{ HELP_LINE_BLANK, NULL, NULL },
 	{ HELP_LINE_SECTION, "5. SEARCH, REPLACE & NAVIGATION", NULL },
-	{ HELP_LINE_TEXT, "Ctrl+W searches forward; Ctrl+Q searches backward; Ctrl+\\ (Alt+R) opens interactive Search and Replace.", NULL },
+	{ HELP_LINE_TEXT, "Ctrl+F searches forward; Ctrl+Q searches backward; Ctrl+R (Alt+R / Ctrl+\\) opens interactive Search and Replace.", NULL },
 	{ HELP_LINE_TEXT, "Inside any Search prompt, press Alt+C for Case-Sensitive and Alt+X for POSIX Extended Regex. Repeat matches with F3, Alt+W, or Shift+F3 (backward).", NULL },
 	{ HELP_LINE_TEXT, "Use F9 (Alt+T) for the Document Outline, Alt+V to validate broken links/anchors, Alt+G to jump to line[,col], and Alt+M (F11 / ^]) to jump between matching brackets or markers.", NULL },
 	{ HELP_LINE_BLANK, NULL, NULL },

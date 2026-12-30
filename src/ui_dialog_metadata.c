@@ -242,7 +242,7 @@ bool ui_dialog_metadata(Editor *ed)
 			draw_box_hrule(win, foot_sep_y, win_w);
 		}
 		if (win_w > 4) {
-			const char *hints = " [Tab/↑/↓] Field  [Enter] Next  [^R/F6] Browse  [^S] Save  [Esc] Cancel ";
+			const char *hints = " [Tab/↑/↓] Field  [Enter] Next  [^O/F6] Browse  [^S] Save  [Esc] Cancel ";
 			wattron(win, COLOR_PAIR(CP_MARKER) | A_DIM);
 			mvwaddnstr(win, win_h - 1, 2, hints, win_w - 4);
 			wattroff(win, COLOR_PAIR(CP_MARKER) | A_DIM);
@@ -309,7 +309,7 @@ bool ui_dialog_metadata(Editor *ed)
 			size_t flen = strlen(f->val);
 			if (f->cursor > flen) f->cursor = flen;
 
-			if (ch == CTRL_KEY('r') || ch == KEY_F(6)) {
+			if (ch == CTRL_KEY('o') || ch == KEY_F(6)) {
 				/* Open file browser dialogue to select a file path */
 				char picked[PATH_MAX] = {0};
 				if (f->val[0]) {

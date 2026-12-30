@@ -1231,7 +1231,7 @@ static void test_nano_editing_and_nav(void)
 	TEST_ASSERT(strstr(ed.status_msg, "Ln 3/3") != NULL, "Report position shows line 3/3");
 	TEST_ASSERT(strstr(ed.status_msg, "100%") != NULL, "Report position shows 100%");
 
-	/* Forward & backward search (^W and ^Q) */
+	/* Forward & backward search (^F and ^Q) */
 	editor_move_doc_start(&ed);
 	TEST_ASSERT(editor_search_find_next(&ed, "line", true), "Forward search found 'line'");
 	TEST_ASSERT(ed.cursor_row == 0 && ed.cursor_col == 6, "First forward match on row 0 col 6");

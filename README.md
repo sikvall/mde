@@ -18,8 +18,8 @@
 │   ~ │                                        │                                              │
 ├─────┴────────────────────────────────────────┴──────────────────────────────────────────────┤
 │ [ SPLIT ]  demo.md [*]                    INS | W:68 | Ln 1, Col 1 | 38 words | UTF-8       │
-│  ^G Help      ^O Write Out ^W Where Is  ^K Cut       ^T Task      ^C Location               │
-│  ^X Exit      ^R Read File ^S Save      ^U Paste     ^/ Go Line   F2 View                   │
+│  ^G Help      ^W Save As   ^F Find      ^K Cut       ^T Task      ^C Location               │
+│  ^X Exit      ^O Open      ^S Save      ^U Paste     ^R Replace   F2 View                   │
 └─────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -133,8 +133,8 @@ Run `md2epub --help` or `man md2epub` for the full option list and YAML front-ma
 | `Ctrl+G` / `F1` | Open Help overlay (Cheat Sheet, Markdown Guide, User Guide) |
 | `Ctrl+X` | Exit editor (prompts if unsaved changes exist) |
 | `Ctrl+S` | Save current file |
-| `Ctrl+O` | Write Out (Save As dialogue) |
-| `Ctrl+R` | Read / Open file dialogue |
+| `Ctrl+O` | Open file dialogue |
+| `Ctrl+W` | Write Out (Save As dialogue) |
 | `F2` / `Alt+P` | Cycle view modes (Split, In-Place, Preview) |
 | `F4` / `Alt+L` | Cycle wrap modes (Hard, Off, Soft) |
 | `F5` / `Alt+X` | Open Export Menu (HTML, XML, EPUB, LaTeX, Man, PDF) |
@@ -148,8 +148,8 @@ Run `md2epub --help` or `man md2epub` for the full option list and YAML front-ma
 | `Alt+D` | Show document and selection statistics |
 | `F10` / `F12` / `Alt+K` | Cycle bottom shortcut hint rows (Full / Compact / Hidden) |
 | `M-M` / `F11` / `Ctrl+]` | Jump to matching bracket or Markdown delimiter |
-| `Ctrl+W` / `Ctrl+Q` | Search forward / backward (`Alt+C` Case, `Alt+X` Regex) |
-| `Ctrl+\` / `Alt+R` | Search and Replace (Yes / No / All) |
+| `Ctrl+F` / `Ctrl+Q` | Find forward / Search backward (`Alt+C` Case, `Alt+X` Regex) |
+| `Ctrl+R` / `Alt+R` / `Ctrl+\` | Search and Replace (Yes / No / All) |
 | `Alt+W` / `F3` / `Shift+F3` | Repeat search (forward / last direction / backward) |
 | `M-G` / `Alt+:` / `Ctrl+/` | Go to line (and optional column) |
 | `Alt+A` / `Ctrl+6` / `Ctrl+Space` | Toggle selection mark |

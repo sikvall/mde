@@ -103,8 +103,8 @@ Press **`F2`** or **`Alt+P`** to cycle through three view modes:
 `mde` uses familiar GNU `nano`-compatible control keys:
 
 - **Save & File Operations**: `Ctrl+S` saves immediately (opening the
-  file picker if untitled), `Ctrl+O` opens **Write Out (Save As)** with
-  overwrite protection, `Ctrl+R` opens **Read / Open**, and `Ctrl+X`
+  file picker if untitled), `Ctrl+W` opens **Write Out (Save As)** with
+  overwrite protection, `Ctrl+O` opens **Open**, and `Ctrl+X`
   exits (prompting if unsaved changes exist).
 - **Undo & Redo**: Press **`Alt+U`** to undo and **`Alt+E`** to redo.
   Compound operations (paste, reflow, multi-line indent, replace-all)
@@ -305,9 +305,9 @@ Try pressing `Tab`, `Shift+Tab`, and `M-q` on this practice table:
 
 ### Search & Replace (Literal, Case-Sensitive & Regex)
 
-- **`Ctrl+W`**: Search forward (*Where Is*).
-- **`Ctrl+Q`**: Search backward (*Where Was*).
-- **`Ctrl+\`** or **`Alt+R`**: Interactive Search & Replace (`Y`
+- **`Ctrl+F`**: Find / search forward.
+- **`Ctrl+Q`**: Search backward.
+- **`Ctrl+R`**, **`Alt+R`**, or **`Ctrl+\`**: Interactive Search & Replace (`Y`
   Replace, `N` Skip, `A` Replace All, `Esc`/`Ctrl+C` Cancel).
 - **Live Search Toggles**: Inside any search prompt, press **`Alt+C`**
   to toggle **Case-Sensitive** (`[Aa]` vs `[aa]`) and **`Alt+X`** to
@@ -315,7 +315,7 @@ Try pressing `Tab`, `Shift+Tab`, and `M-q` on this practice table:
 - **Repeat Matches**: **`Alt+W`** repeats forward, **`F3`** repeats in
   the last direction, and **`Shift+F3`** repeats backward.
 
-Try searching this sample line with `Ctrl+W`, `Alt+X`, and `item-[0-9]+`:
+Try searching this sample line with `Ctrl+F`, `Alt+X`, and `item-[0-9]+`:
 
 > Sample tokens: `Alpha`, `alpha`, `item-42`, `item-108`, `item-999`.
 
@@ -363,7 +363,7 @@ Try searching this sample line with `Ctrl+W`, `Alt+X`, and `item-[0-9]+`:
 Press **`Alt+I`** (or **`M`** inside the Export Menu) to edit 10 book
 metadata fields (`Title`, `Author`, `Language`, `Date`, `Publisher`,
 `Identifier`, `Rights`, `Description`, `Cover Picture`, and
-`Custom CSS`). Use `^R` / `F6` on Cover or CSS to browse files. Saving
+`Custom CSS`). Use `^O` / `F6` on Cover or CSS to browse files. Saving
 synchronizes directly to the YAML front matter at the top of the file.
 
 ### Interactive Export Menu (`F5` / `Alt+X`)
@@ -462,8 +462,8 @@ background (for example, edits made by another tool or script):
 | :--- | :--- |
 | `Ctrl+G` / `F1` | Open 3-tab Help overlay (Cheat Sheet, Markdown, User Guide) |
 | `Ctrl+S` | Save current file (prompts Save As if untitled) |
-| `Ctrl+O` | Write Out (Save As file browser with overwrite check) |
-| `Ctrl+R` | Read / Open file browser (checks for autosave recovery) |
+| `Ctrl+O` | Open file browser (checks for autosave recovery) |
+| `Ctrl+W` | Write Out (Save As file browser with overwrite check) |
 | `Ctrl+X` | Exit editor (prompts to save unsaved changes) |
 | `F5` / `Alt+X` | Open Export Menu (HTML, XML, EPUB, LaTeX, Man, PDF) |
 | `Alt+I` | Open Document & EPUB Metadata editor |
@@ -505,8 +505,8 @@ background (for example, edits made by another tool or script):
 
 | Shortcut | Action |
 | :--- | :--- |
-| `Ctrl+W` / `Ctrl+Q` | Search forward / backward (`Alt+C`: Case, `Alt+X`: Regex) |
-| `Ctrl+\` / `Alt+R` | Interactive Search & Replace (`Y` / `N` / `A`) |
+| `Ctrl+F` / `Ctrl+Q` | Find forward / Search backward (`Alt+C`: Case, `Alt+X`: Regex) |
+| `Ctrl+R` / `Alt+R` / `Ctrl+\` | Interactive Search & Replace (`Y` / `N` / `A`) |
 | `Alt+W` / `F3` / `Shift+F3` | Repeat search (forward / last direction / backward) |
 | `Alt+G` / `Alt+:` / `Ctrl+/` | Go to `line[, col]` |
 | `Alt+M` / `F11` / `Ctrl+]` / `Alt+]` | Jump matching brackets or Markdown delimiters |
@@ -518,7 +518,7 @@ background (for example, edits made by another tool or script):
 | `Ctrl+←` / `Ctrl+→` | Jump backward / forward by word |
 | `Ctrl+Y` / `PgUp`, `Ctrl+V` / `PgDn` | Previous / next page |
 | `Ctrl+Home` / `Alt+\`, `Ctrl+End` / `Alt+/` | Start / end of document |
-| `Ctrl+B` / `F` / `P` / `N` | Move Left / Right / Up / Down (or Arrow keys) |
+| `Ctrl+B` / `P` / `N` | Move Left / Up / Down (or Arrow keys) |
 
 ---
 
@@ -531,7 +531,7 @@ Check off each task with **`Ctrl+T`** as you try it inside `mde`:
 - [ ] Press `Alt+N` on a blank line to generate a numbered TOC (and `Alt+U` to undo)
 - [ ] Reflow the practice paragraph and bullet list in Section 5 with `M-q`
 - [ ] Step through the practice table in Section 6 with `Tab` and align it with `M-q`
-- [ ] Search with `Ctrl+W`, toggle Regex via `Alt+X`, and find `item-[0-9]+`
+- [ ] Search with `Ctrl+F`, toggle Regex via `Alt+X`, and find `item-[0-9]+`
 - [ ] Press `F7` on a footnote reference below, then `F8` to jump back
 - [ ] Open Settings with `Alt+.` and inspect your wrap column and tab size
 - [ ] Press `Alt+I` to view this manual's YAML metadata

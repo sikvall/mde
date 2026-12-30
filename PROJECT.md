@@ -23,7 +23,7 @@ optional external export engine.
 
 ### Core Product Tenets
 1. **Distraction-Free Writing & Live Dual-Pane Preview**: Flicker-free terminal rendering with steady non-flashing cursors (`█` insert, `_` overwrite) across Split, In-Place Rich, and Fullscreen Preview modes.
-2. **Nano-Compatible Muscle Memory**: Familiar shortcuts (`^X`, `^O`, `^R`, `^S`, `^W`, `^K`, `^U`, `^G`, `M-U`/`M-E` undo/redo) plus Markdown authoring and navigation shortcuts.
+2. **Familiar Control Shortcuts**: Intuitive shortcuts (`^X` exit, `^S` save, `^W` write out / save as, `^O` open, `^F` find, `^R` replace, `^K` cut, `^U` paste, `^G` help, `M-U`/`M-E` undo/redo) plus Markdown authoring and navigation shortcuts.
 3. **Multi-File Document & Book Authoring**: Local link following (`F7`/`Alt+O`), link/footnote history (`F8`/`Alt+-`), outline navigation (`F9`/`Alt+T`), and built-in multi-file export (HTML5, XML/DocBook 5, EPUB 2/3, LaTeX, and UNIX man pages).
 4. **Data Safety First**: Atomic temp-file saves with symlink resolution and permission preservation, CRLF/LF and trailing-newline fidelity, exact dirty tracking, background file-change detection (silent reload preserving cursor position on clean buffers; reload/keep prompt on dirty buffers), save/discard prompts, async-signal-safe shutdown, and Emacs-style `~` backup and `#file#` recovery files.
 5. **Minimal Runtime Dependencies**: Pure C11 standard library + `libncursesw` + `libzip`.
