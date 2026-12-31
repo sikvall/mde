@@ -1,6 +1,6 @@
 # mde — Project Overview & Developer Guide
 
-> Current release: **v0.3.1** (2026-12-13) — pure C11 codebase
+> Current release: **v0.3.2** (2026-12-31) — pure C11 codebase
 > compiling warning-free with `gcc`, `ncursesw`, and `libzip`.  See
 > [`CHANGELOG.md`](CHANGELOG.md) for release history and
 > [`PLAN.md`](PLAN.md) for prioritized upcoming work.
@@ -18,7 +18,7 @@ optional external export engine.
 - **Author / owner:** Täpp Anders Sikvall
 - **Repository:** `git@github.com:sikvall/mde.git` (branch `main`)
 - **License:** MIT
-- **Version:** `0.3.1` (single source of truth: `src/version.h`)
+- **Version:** `0.3.2` (single source of truth: `src/version.h`)
 - **Platform:** Linux/Unix terminals (including WSL)
 
 ### Core Product Tenets
@@ -35,7 +35,7 @@ optional external export engine.
 ```bash
 ./configure          # Detect C11 compiler, ncursesw, libzip, and generate Makefile
 make                 # Build binaries -> bin/mde, bin/md2epub (objects in obj/ with .d deps)
-make check           # Build & run C11 unit test suite -> bin/test_runner (1084 assertions)
+make check           # Build & run C11 unit test suite -> bin/test_runner (1106 assertions)
 make fuzz            # Build & run automated lexer/UTF-8 fuzz harness -> bin/fuzz_runner
 python3 tests/test_cli_pty.py  # Run non-interactive CLI, EPUB, and PTY smoke tests
 make sanitize        # Build and test with AddressSanitizer & UBSan
@@ -69,7 +69,7 @@ mde/
 ├── Makefile.in               # Build, check, install, dist, and packaging template
 ├── README.md                 # User documentation and keybindings guide
 ├── MANUAL.md                 # Interactive user manual (installed to $(docdir))
-├── CHANGELOG.md              # Release history (0.1.0 to 0.3.1)
+├── CHANGELOG.md              # Release history (0.1.0 to 0.3.2)
 ├── PLAN.md                   # Prioritized future roadmap and open tasks
 ├── PROJECT.md                # Architecture overview and developer guide
 ├── LICENSE                   # Software license
@@ -93,6 +93,7 @@ mde/
 │   ├── export.h / .c         # Export dispatcher, link graph crawler, reference-link resolver
 │   ├── export_internal.h     # Shared export document structures and helpers
 │   ├── export_epub.c         # Two-pass native C11 EPUB 2/3 builder (libzip)
+│   ├── export_math.c         # LaTeX math to PNG renderer for EPUB export
 │   ├── export_html.c         # Built-in standalone HTML5 exporter
 │   ├── export_xml.c          # Built-in structured XML / DocBook 5 exporter
 │   ├── export_latex.c        # Built-in LaTeX exporter
@@ -104,7 +105,7 @@ mde/
 │   ├── ui_dialog_*.c         # Modals: file, help, export, metadata, outline, settings, stats
 │   └── main.c                # Event loop, CLI parsing, signal handling, key & mouse dispatch
 └── tests/
-    ├── test_runner.c         # C11 unit test suite (1084 assertions)
+    ├── test_runner.c         # C11 unit test suite (1106 assertions)
     ├── fuzz_runner.c         # Automated Markdown lexer & UTF-8 fuzz harness (make fuzz)
     └── test_cli_pty.py       # Non-interactive CLI, EPUB, and PTY smoke test suite
 ```
@@ -117,7 +118,7 @@ mde/
 - **Configuration (`config.c`)**: Loads and persists settings (`wrap_mode`, `wrap_col`, `tab_size`, `make_backup`, `view_mode`, `show_keybindings`) in `~/.config/mde/config` (or `$XDG_CONFIG_HOME/mde/config`, falling back to `~/.mde/config`).
 - **Markdown Lexer & Renderer (`markdown.c`, `renderer.c`)**: Single-pass streaming line lexer with explicit `MdFenceState` fence matching, colon (`:` / `::` / `: :`) block indentation and definition-term detection (`md_detect_colon_indent`, `md_is_def_term_at`), intraword `_` rules, balanced URL parentheses, `O(N)` delimiter bounds, and `md_slugify_heading()`. `render_document_range()` renders viewport-scoped previews on large (`>1000`-line) files with responsive wrapping, aligned Unicode box tables, and synchronized cursor mapping (`renderer_get_cursor_vcol`).
 - **Editor & Soft-Wrap Geometry (`editor.c`, `editor_link.c`, `editor_search.c`)**: Shared visual-wrap helpers (`editor_line_visual_rows`, `editor_soft_wrap_locate`, `editor_soft_wrap_col_to_byte`, `scroll_subline`) and `tab_size`-aware column math keep editor navigation, rendering, column ruler, and mouse clicks aligned 1:1.
-- **Native Exporters & EPUB Engine (`export*.c`, `md2epub_main.c`)**: Built-in C11 converters for HTML5, XML, LaTeX, Man, and EPUB 2/3 (strict OCF `mimetype` at offset 0, two-pass cross-chapter link/footnote resolution, YAML front-matter parsing, and canonical image bundling via `libzip`).
+- **Native Exporters & EPUB Engine (`export*.c`, `md2epub_main.c`)**: Built-in C11 converters for HTML5, XML, LaTeX, Man, and EPUB 2/3 (strict OCF `mimetype` at offset 0, two-pass cross-chapter link/footnote resolution, YAML front-matter parsing, canonical image bundling via `libzip`, and LaTeX math rendered to PNG via optional `latex` + `dvipng`, with a warning and source fallback when those tools are missing).
 - **TUI & Modals (`ui.c`, `ui_dialog_*.c`, `main.c`)**: Wide-character `ncursesw` UI with `attr_set` attribute safety, OSC 52 mouse clipboard integration, bracketed paste, `KEY_RESIZE` handling, and staging-buffer bottom prompts.
 
 ---

@@ -2,7 +2,7 @@
 title: "mde User Manual & Interactive Guide"
 author: "Täpp Anders Sikvall"
 language: en
-date: 2026-12-13
+date: 2026-12-31
 publisher: "mde Project"
 rights: "MIT License"
 description: "A hands-on, pedagogic manual for mde — the full-screen C11 Markdown editor. Open this file inside mde to try every feature live."
@@ -10,7 +10,7 @@ description: "A hands-on, pedagogic manual for mde — the full-screen C11 Markd
 
 # mde User Manual & Interactive Guide
 
-Welcome to **mde** (`v0.3.1`) — a fast, full-screen terminal Markdown
+Welcome to **mde** (`v0.3.2`) — a fast, full-screen terminal Markdown
 editor written in pure C11 and `ncursesw`.
 
 > **Tip: Open this manual inside `mde`!**
@@ -375,7 +375,7 @@ converters (zero external dependencies) or optional `pandoc`:
 | :---: | :--- | :--- |
 | `1` | **HTML5** (`.html`) | Clean standalone page; custom `--css` / `export_css`; bundles linked `.md` files |
 | `2` | **XML** (`.xml`) | Structured DocBook 5 XML with linked sections |
-| `3` | **EPUB** (`.epub`) | Native OCF EPUB 2/3 via `libzip`, TOC, `landmarks`, images, `cover.xhtml` |
+| `3` | **EPUB** (`.epub`) | Native OCF EPUB 2/3 via `libzip`, TOC, `landmarks`, images, `cover.xhtml`; LaTeX math rendered to PNG |
 | `4` | **LaTeX** (`.tex`) | Unified LaTeX document combining linked chapters |
 | `5` | **Man** (`.1`–`.9`) | UNIX/Linux `man(7)` roff with `tbl` tables (`man -l out.1`) |
 | `6` | **PDF** (`.pdf`) | Direct PDF export via optional `pandoc` (`xelatex`, `pdflatex`, `weasyprint`) |
@@ -385,6 +385,13 @@ bundling, **`E`** to switch between Built-in and Pandoc engines,
 **`M`** to edit metadata, and **`Tab`** to customize the output path.
 
 ### Standalone `md2epub` CLI
+
+LaTeX math in the Markdown source (`$E=mc^2$`, `$$...$$`, `\(...\)`,
+`\[...\]`) is rendered to PNG pictures and embedded in the EPUB so
+e-readers show the formula rather than the raw codes. This uses the
+system `latex` and `dvipng` tools. Currency amounts such as `$5` are
+left as ordinary text. If `latex` or `dvipng` is not installed, export
+prints a warning and keeps the original math source.
 
 You can also compile EPUB books directly from scripts or the shell:[^epub]
 

@@ -201,6 +201,10 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
+	if (epub_last_warning()[0]) {
+		fprintf(stderr, "md2epub warning: %s\n", epub_last_warning());
+	}
+
 	if (!quiet) {
 		struct stat st;
 		long long fsize = 0;

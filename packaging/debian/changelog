@@ -1,3 +1,11 @@
+mde (0.3.2-1) unstable; urgency=medium
+
+  * Release 0.3.2: EPUB LaTeX math PNG rendering, missing-toolchain warning
+    fallback, keybinding reassignment, colon indentation, definition lists,
+    and background file reload.
+
+ -- Täpp Anders Sikvall <anders@sikvall.se>  Thu, 31 Dec 2026 14:30:00 +0100
+
 mde (0.3.1-1) unstable; urgency=medium
 
   * Release 0.3.1: UTF-8 BOM stripping, EPUB 3 landmarks, in-place TOC

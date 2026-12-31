@@ -75,7 +75,10 @@ typedef enum {
 	MD_IMAGE_MARKER,       /**< Leading '!' for images */
 	MD_FOOTNOTE_REF,       /**< Footnote reference [^1] */
 	MD_FOOTNOTE_DEF,       /**< Footnote definition marker [^1]: */
-	MD_AUTO_LINK           /**< Autolink URL https://... */
+	MD_AUTO_LINK,          /**< Autolink URL https://... */
+	MD_MATH_MARKER,        /**< Math delimiter ($, $$, \\(, \\), \\[, \\]) */
+	MD_MATH_INLINE,        /**< Inline LaTeX math content */
+	MD_MATH_DISPLAY        /**< Display LaTeX math content */
 } MdTokenType;
 
 /**
@@ -119,6 +122,7 @@ typedef struct {
 	bool is_table_row;         /**< Line is a table row */
 	bool is_footnote_def;      /**< Line is a footnote definition [^...]: */
 	bool is_link_ref_def;      /**< Line is a link reference definition [ref]: url */
+	bool is_math_block;        /**< Line is part of a $$ display-math block */
 	char code_lang[32];        /**< Active code block language tag */
 } MdParsedLine;
 
@@ -130,6 +134,7 @@ typedef struct {
 	char fence_char;           /**< Opening fence character ('`' or '~') */
 	size_t fence_len;          /**< Opening fence length (>= 3) */
 	char code_lang[32];        /**< Opening fence language identifier */
+	bool in_math_block;        /**< Currently inside a $$ display-math block */
 } MdFenceState;
 
 /**

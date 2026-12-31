@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+
+## 0.3.2 - 2026-12-31
+- Added LaTeX math rendering for EPUB export: inline `$...$` / `\(...\)` and display `$$...$$` / `\[...\]` are compiled to PNG images with `latex` and `dvipng`, bundled under `EPUB/images/`, and inserted as `<img>` elements instead of printing the math source. Currency amounts such as `$5` remain plain text. If `latex` or `dvipng` is unavailable, export warns and continues with the original math codes.
 - Reassigned keybindings for clarity and ergonomics: `Ctrl+O` now opens the file browser (was Write Out), `Ctrl+W` now opens Write Out / Save As (was Search forward), `Ctrl+F` now triggers Find / Search forward (replacing the duplicate right-arrow alias), and `Ctrl+R` now opens Search & Replace (keeping `Alt+R` and `Ctrl+\` as aliases); updated the metadata file-browser shortcut from `^R` to `^O` (`F6` unchanged), bottom shortcut hint bars, online help, man page, and documentation.
 - Added support for leading `:` block indentation (`: `, `:: `, `: : ` followed by space or tab, rejecting `:emoji:` at line start) and definition lists (`Term` followed by `: Definition`) across the lexer, theme highlighter, preview renderer (4 spaces per `:` level and bold terms), cursor column mapper, Smart Enter continuation/exit, soft/hard-wrap hanging indentation, `M-q` smart reflow, and all built-in exporters (HTML5, EPUB 2/3, LaTeX, UNIX `man(7)`, and XML).
 - Added background file-change detection (`MDE_FILE_WATCH_INTERVAL_MS` = 250 ms) using nanosecond `mtime`, size, inode, and device tracking (`buffer_file_changed_on_disk()` / `buffer_refresh_disk_stat()`).

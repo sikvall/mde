@@ -582,6 +582,12 @@ attr_t theme_token_attr(MdTokenType type, bool is_active_line)
 	case MD_AUTO_LINK:
 		return COLOR_PAIR(CP_LINK) | A_UNDERLINE;
 
+	case MD_MATH_MARKER:
+		return marker_attr;
+	case MD_MATH_INLINE:
+	case MD_MATH_DISPLAY:
+		return COLOR_PAIR(CP_CODE);
+
 	case MD_TEXT:
 	default:
 		return COLOR_PAIR(CP_DEFAULT);

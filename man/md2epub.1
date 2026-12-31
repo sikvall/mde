@@ -1,4 +1,4 @@
-.TH MD2EPUB 1 "December 2026" "mde 0.3.1" "User Commands"
+.TH MD2EPUB 1 "December 2026" "mde 0.3.2" "User Commands"
 .SH NAME
 md2epub \- native Markdown to EPUB 2/3 e-book converter
 .SH SYNOPSIS
@@ -17,6 +17,12 @@ Container Format (OCF) standard: the \fImimetype\fR file is stored uncompressed
 (\fBZIP_CM_STORE\fR) at offset 0, followed by \fIMETA-INF/container.xml\fR,
 \fIEPUB/package.opf\fR, navigation files, CSS stylesheets, bundled local images,
 and valid XHTML 1.1 / HTML5 chapters.
+LaTeX math in the Markdown source (\fI$...$\fR, \fI$$...$$\fR, \fI\\(...\\)\fR,
+\fI\\[...\\]\fR) is rendered to PNG images with \fBlatex\fR(1) and \fBdvipng\fR(1)
+and bundled into the EPUB so readers see the formula rather than the raw codes.
+Currency amounts such as \fI$5\fR are left as ordinary text. If \fBlatex\fR or
+\fBdvipng\fR is not installed, \fBmd2epub\fR prints a warning and preserves the
+original math source.
 .PP
 By default, \fBmd2epub\fR automatically splits input documents into distinct
 chapters at every H1 (\fB#\fR) heading and at linked Markdown document boundaries.

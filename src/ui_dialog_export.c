@@ -7,12 +7,35 @@
 #define _XOPEN_SOURCE 700
 #include "ui_internal.h"
 #include "export.h"
+#include "epub.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
 #include <limits.h>
 #include <sys/stat.h>
+
+/** @brief Report a successful export, appending any EPUB math-rendering warning. */
+static void set_export_success_status(Editor *ed, ExportFormat fmt, const char *path,
+				      size_t linked, const char *engine)
+{
+	const char *warn = (fmt == EXPORT_EPUB) ? epub_last_warning() : "";
+	if (linked > 0) {
+		if (warn && warn[0]) {
+			editor_set_status(ed, "Exported %s to %s (+%zu linked, %s); %s",
+					  export_format_name(fmt), path, linked, engine, warn);
+		} else {
+			editor_set_status(ed, "Exported %s to %s (+%zu linked, %s)",
+					  export_format_name(fmt), path, linked, engine);
+		}
+	} else if (warn && warn[0]) {
+		editor_set_status(ed, "Exported %s to %s (%s); %s",
+				  export_format_name(fmt), path, engine, warn);
+	} else {
+		editor_set_status(ed, "Exported %s to %s (%s)",
+				  export_format_name(fmt), path, engine);
+	}
+}
 
 /** @brief Compute centered geometry for the Export Menu modal dialog. */
 static void calc_export_win_geom(int rows, int cols, int *win_h, int *win_w, int *win_y, int *win_x)
@@ -277,14 +300,8 @@ bool ui_export_menu(Editor *ed)
 				if (export_document_ex(&ed->buffer, selected_fmt, path_buf, engine,
 									   include_linked, &included_linked,
 									   used_engine, sizeof(used_engine), err_msg, sizeof(err_msg))) {
-					if (included_linked > 0) {
-						editor_set_status(ed, "Exported %s to %s (+%zu linked, %s)",
-										  export_format_name(selected_fmt), path_buf,
-										  included_linked, used_engine);
-					} else {
-						editor_set_status(ed, "Exported %s to %s (%s)",
-										  export_format_name(selected_fmt), path_buf, used_engine);
-					}
+					set_export_success_status(ed, selected_fmt, path_buf,
+								  included_linked, used_engine);
 					exported = true;
 					break;
 				}
@@ -321,14 +338,8 @@ bool ui_export_menu(Editor *ed)
 			if (export_document_ex(&ed->buffer, selected_fmt, path_buf, engine,
 								   include_linked, &included_linked,
 								   used_engine, sizeof(used_engine), err_msg, sizeof(err_msg))) {
-				if (included_linked > 0) {
-					editor_set_status(ed, "Exported %s to %s (+%zu linked, %s)",
-									  export_format_name(selected_fmt), path_buf,
-									  included_linked, used_engine);
-				} else {
-					editor_set_status(ed, "Exported %s to %s (%s)",
-									  export_format_name(selected_fmt), path_buf, used_engine);
-				}
+				set_export_success_status(ed, selected_fmt, path_buf,
+							  included_linked, used_engine);
 				exported = true;
 				break;
 			}

@@ -179,6 +179,11 @@ static void latex_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 		case MD_INLINE_CODE_TEXT:
 			fputs("\\texttt{", f); latex_escape(f, txt, tlen); fputs("}", f);
 			break;
+		case MD_MATH_MARKER:
+		case MD_MATH_INLINE:
+		case MD_MATH_DISPLAY:
+			fwrite(txt, 1, tlen, f);
+			break;
 		default:
 			latex_escape(f, txt, tlen);
 			break;

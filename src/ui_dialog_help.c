@@ -105,6 +105,7 @@ static const HelpEntry s_markdown_help[] = {
 	{ HELP_LINE_ITEM, "***text***", "Combined bold and italic emphasis" },
 	{ HELP_LINE_ITEM, "~~text~~", "Strikethrough text" },
 	{ HELP_LINE_ITEM, "`code`", "Inline monospaced code span" },
+	{ HELP_LINE_ITEM, "$...$ / $$...$$", "LaTeX math (EPUB export renders PNG pictures)" },
 	{ HELP_LINE_BLANK, NULL, NULL },
 	{ HELP_LINE_SECTION, "LISTS & TASK CHECKBOXES", NULL },
 	{ HELP_LINE_ITEM, "- item / * item", "Unordered bullet list (nest with 2 spaces)" },

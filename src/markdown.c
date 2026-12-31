@@ -36,6 +36,7 @@ void md_parsed_line_init(MdParsedLine *pl)
 	pl->indent_level = 0;
 	pl->indent_prefix_len = 0;
 	pl->is_table_row = false;
+	pl->is_math_block = false;
 	pl->code_lang[0] = '\0';
 }
 
@@ -303,6 +304,82 @@ static void parse_inlines(const char *text, size_t text_len, size_t base_offset,
 	bool no_under1 = false;
 
 	while (i < text_len) {
+		/* LaTeX math: \(...\), \[...\], $$...$$, $...$ (before generic escapes) */
+		if (text[i] == '\\' && i + 1 < text_len && (text[i + 1] == '(' || text[i + 1] == '[')) {
+			char close_ch = (text[i + 1] == '(') ? ')' : ']';
+			MdTokenType math_type = (text[i + 1] == '(') ? MD_MATH_INLINE : MD_MATH_DISPLAY;
+			size_t j = i + 2;
+			bool found = false;
+			while (j + 1 < text_len) {
+				if (text[j] == '\\' && text[j + 1] == close_ch) {
+					found = true;
+					break;
+				}
+				if (text[j] == '\\' && j + 1 < text_len) {
+					j += 2;
+					continue;
+				}
+				j++;
+			}
+			if (found && j > i + 2) {
+				if (i > plain_start) {
+					md_parsed_line_add_span(pl, base_offset + plain_start, base_offset + i, default_type);
+				}
+				md_parsed_line_add_span(pl, base_offset + i, base_offset + i + 2, MD_MATH_MARKER);
+				md_parsed_line_add_span(pl, base_offset + i + 2, base_offset + j, math_type);
+				md_parsed_line_add_span(pl, base_offset + j, base_offset + j + 2, MD_MATH_MARKER);
+				i = j + 2;
+				plain_start = i;
+				continue;
+			}
+		}
+
+		if (text[i] == '$' && i + 1 < text_len && text[i + 1] == '$') {
+			size_t j = i + 2;
+			while (j + 1 < text_len && !(text[j] == '$' && text[j + 1] == '$')) j++;
+			if (j + 1 < text_len && j > i + 2) {
+				if (i > plain_start) {
+					md_parsed_line_add_span(pl, base_offset + plain_start, base_offset + i, default_type);
+				}
+				md_parsed_line_add_span(pl, base_offset + i, base_offset + i + 2, MD_MATH_MARKER);
+				md_parsed_line_add_span(pl, base_offset + i + 2, base_offset + j, MD_MATH_DISPLAY);
+				md_parsed_line_add_span(pl, base_offset + j, base_offset + j + 2, MD_MATH_MARKER);
+				i = j + 2;
+				plain_start = i;
+				continue;
+			}
+		}
+
+		if (text[i] == '$' && (i + 1 >= text_len || text[i + 1] != '$') &&
+			i + 1 < text_len && !isspace((unsigned char)text[i + 1])) {
+			size_t j = i + 1;
+			bool found = false;
+			while (j < text_len) {
+				if (text[j] == '\\' && j + 1 < text_len) {
+					j += 2;
+					continue;
+				}
+				if (text[j] == '$') {
+					found = true;
+					break;
+				}
+				j++;
+			}
+			if (found && j > i + 1 && !isspace((unsigned char)text[j - 1]) &&
+				(j + 1 >= text_len || !isdigit((unsigned char)text[j + 1])) &&
+				text[j - 1] != '$') {
+				if (i > plain_start) {
+					md_parsed_line_add_span(pl, base_offset + plain_start, base_offset + i, default_type);
+				}
+				md_parsed_line_add_span(pl, base_offset + i, base_offset + i + 1, MD_MATH_MARKER);
+				md_parsed_line_add_span(pl, base_offset + i + 1, base_offset + j, MD_MATH_INLINE);
+				md_parsed_line_add_span(pl, base_offset + j, base_offset + j + 1, MD_MATH_MARKER);
+				i = j + 1;
+				plain_start = i;
+				continue;
+			}
+		}
+
 		/* Escaped character (\* or \UTF-8): advance full UTF-8 character */
 		if (text[i] == '\\' && i + 1 < text_len) {
 			i = utf8_next_char(text, i + 1, text_len);
@@ -1144,10 +1221,41 @@ void md_parse_line_state(const char *line, size_t len,
 {
 	if (!out_line) return;
 	md_parsed_line_init(out_line);
-	if (!line || len == 0) return;
+	if (!line || len == 0) {
+		if (state && state->in_math_block && !(state->in_code_block)) {
+			out_line->is_math_block = true;
+		}
+		return;
+	}
 
 	size_t indent = 0;
 	while (indent < len && (line[indent] == ' ' || line[indent] == '\t')) indent++;
+
+	/* Display-math fence $$ ... $$ (outside fenced code) */
+	if (!(state && state->in_code_block)) {
+		bool math_fence = false;
+		if (indent + 2 <= len && line[indent] == '$' && line[indent + 1] == '$') {
+			size_t k = indent + 2;
+			while (k < len && isspace((unsigned char)line[k])) k++;
+			math_fence = (k == len);
+		}
+		if (state && state->in_math_block) {
+			out_line->is_math_block = true;
+			if (math_fence) {
+				state->in_math_block = false;
+				md_parsed_line_add_span(out_line, 0, len, MD_MATH_MARKER);
+			} else if (len > 0) {
+				md_parsed_line_add_span(out_line, 0, len, MD_MATH_DISPLAY);
+			}
+			return;
+		}
+		if (math_fence) {
+			if (state) state->in_math_block = true;
+			out_line->is_math_block = true;
+			md_parsed_line_add_span(out_line, 0, len, MD_MATH_MARKER);
+			return;
+		}
+	}
 
 	/* Code fence delimiter: ``` or ~~~ (3+ matching chars) */
 	if (indent + 3 <= len &&

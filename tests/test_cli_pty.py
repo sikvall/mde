@@ -68,6 +68,47 @@ def test_cli():
                 ch1 = zf.read("EPUB/ch001.xhtml").decode("utf-8", errors="replace")
                 check('href="ch002.xhtml"' in ch1 and 'href="ch003.xhtml"' in ch1 and 'href="ch004.xhtml"' in ch1,
                       "Book EPUB ch001.xhtml links forward to ch002/ch003/ch004.xhtml")
+
+        math_md = os.path.join(tmpdir, "math.md")
+        math_epub = os.path.join(tmpdir, "math.epub")
+        with open(math_md, "w", encoding="utf-8") as f:
+            f.write("# Math\n\nInline $E=mc^2$ formula.\n\n$$\n\\frac{1}{2}\n$$\n")
+        r = subprocess.run([MD2EPUB, "-q", math_md, "-o", math_epub],
+                           capture_output=True, text=True, timeout=30)
+        check(r.returncode == 0 and os.path.isfile(math_epub), "md2epub builds a document containing LaTeX math")
+        if os.path.isfile(math_epub):
+            with zipfile.ZipFile(math_epub, "r") as zf:
+                ch = zf.read("EPUB/ch001.xhtml").decode("utf-8", errors="replace")
+                names = zf.namelist()
+                rendered = 'class="math-inline"' in ch and 'class="math-display"' in ch
+                pngs = [n for n in names if n.startswith("EPUB/images/") and n.endswith(".png")]
+                if rendered:
+                    check("$E=mc^2$" not in ch and "$$" not in ch,
+                          "EPUB math export replaces LaTeX codes with pictures")
+                    check(len(pngs) >= 2, "EPUB math export bundles PNG images")
+                    sig = zf.read(pngs[0])[:8]
+                    check(sig == b"\x89PNG\r\n\x1a\n", "Bundled math image is a PNG")
+                else:
+                    check("$E=mc^2$" in ch, "EPUB math export falls back to source when rendering tools are missing")
+                    check("warning:" in (r.stderr or "").lower() or "not installed" in (r.stderr or "").lower(),
+                          "md2epub warns when math rendering tools are missing")
+
+        nolatex_epub = os.path.join(tmpdir, "math-nolatex.epub")
+        env = os.environ.copy()
+        env["PATH"] = "/no/mde/latex/tools"
+        r = subprocess.run([MD2EPUB, math_md, "-o", nolatex_epub],
+                           capture_output=True, text=True, timeout=15, env=env)
+        check(r.returncode == 0 and os.path.isfile(nolatex_epub),
+              "md2epub still writes an EPUB when latex is not installed")
+        check("warning:" in r.stderr.lower() and
+              ("latex" in r.stderr.lower() or "dvipng" in r.stderr.lower()),
+              "md2epub warns that latex is not installed")
+        if os.path.isfile(nolatex_epub):
+            with zipfile.ZipFile(nolatex_epub, "r") as zf:
+                ch = zf.read("EPUB/ch001.xhtml").decode("utf-8", errors="replace")
+                check("$E=mc^2$" in ch, "EPUB without latex keeps the original math source")
+                check('class="math-inline"' not in ch,
+                      "EPUB without latex does not embed math pictures")
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 

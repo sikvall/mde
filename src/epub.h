@@ -109,6 +109,14 @@ bool epub_convert_buffer(const Buffer *buf, const char *out_path, const EpubOpti
 bool epub_convert_file(const char *in_md_path, const char *out_epub_path, const EpubOptions *opts,
 					   char *err_msg, size_t err_cap);
 
+/**
+ * @brief Return the last non-fatal EPUB conversion warning, or an empty string.
+ *
+ * Set when a document contains LaTeX math but the rendering toolchain is
+ * missing or unusable. The warning is cleared at the start of each conversion.
+ */
+const char *epub_last_warning(void);
+
 #ifdef __cplusplus
 }
 #endif

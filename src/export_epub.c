@@ -8,6 +8,7 @@
 #include "epub.h"
 #include "export.h"
 #include "export_internal.h"
+#include "export_math.h"
 #include "markdown.h"
 #include "utf8.h"
 
@@ -27,7 +28,6 @@
 #include <stdarg.h>
 
 #define EPUB_MAX_CHAPTERS 256
-#define EPUB_MAX_IMAGES   128
 #define EPUB_MAX_SUBHEADS 64
 #define EPUB_MAX_FOOTNOTES 128
 
@@ -227,14 +227,32 @@ typedef struct {
 	EpubFootnoteLoc *fn_locs;
 	size_t fn_loc_count;
 	size_t fn_loc_cap;
-	EpubBundledImage images[EPUB_MAX_IMAGES];
+	EpubBundledImage *images;
 	size_t image_count;
+	size_t image_cap;
+	ExportMathCache math;
 	int current_play_order;
 } EpubBookContext;
 
 /* =========================================================================
  * Public API Implementations
  * ========================================================================= */
+
+static char g_epub_last_warning[512];
+
+static void epub_set_warning(const char *msg)
+{
+	if (!msg || !msg[0]) {
+		g_epub_last_warning[0] = '\0';
+		return;
+	}
+	snprintf(g_epub_last_warning, sizeof(g_epub_last_warning), "%s", msg);
+}
+
+const char *epub_last_warning(void)
+{
+	return g_epub_last_warning;
+}
 
 void epub_options_init(EpubOptions *opts)
 {
@@ -550,7 +568,13 @@ static const char *bundle_image_file(EpubBookContext *ctx, const char *doc_base_
 		}
 	}
 
-	if (ctx->image_count >= EPUB_MAX_IMAGES) return NULL;
+	if (ctx->image_count >= ctx->image_cap) {
+		size_t ncap = ctx->image_cap == 0 ? 16 : ctx->image_cap * 2;
+		EpubBundledImage *ni = (EpubBundledImage *)realloc(ctx->images, ncap * sizeof(EpubBundledImage));
+		if (!ni) return NULL;
+		ctx->images = ni;
+		ctx->image_cap = ncap;
+	}
 
 	size_t idx = ctx->image_count++;
 	EpubBundledImage *img = &ctx->images[idx];
@@ -657,6 +681,31 @@ static void extract_heading_text_slug(const char *raw, const MdParsedLine *pl,
 	slugify_heading(out_txt, strlen(out_txt), out_slug, slug_cap);
 }
 
+static void xhtml_emit_math(EpubBookContext *ctx, EpubStrBuf *sb,
+			    const char *tex, size_t len, bool display)
+{
+	const ExportMathItem *it = export_math_cache_find(&ctx->math, tex, len, display);
+	if (it && it->rendered && it->disk_path[0]) {
+		const char *bundled = bundle_image_file(ctx, "", it->disk_path, strlen(it->disk_path), false);
+		if (bundled) {
+			strbuf_puts(sb, display ? "<img class=\"math-display\" src=\""
+						: "<img class=\"math-inline\" src=\"");
+			strbuf_xml_escape_cstr(sb, bundled);
+			strbuf_puts(sb, "\" alt=\"");
+			strbuf_xml_escape(sb, it->tex, strlen(it->tex));
+			strbuf_puts(sb, "\" />");
+			return;
+		}
+	}
+
+	/* Fallback: keep the original math source if rendering is unavailable. */
+	if (display) strbuf_puts(sb, "$$");
+	else strbuf_putc(sb, '$');
+	strbuf_xml_escape(sb, tex, len);
+	if (display) strbuf_puts(sb, "$$");
+	else strbuf_putc(sb, '$');
+}
+
 static void xhtml_write_spans(EpubBookContext *ctx, EpubStrBuf *sb,
 			      const char *raw, const MdParsedLine *pl,
 			      size_t start_idx, size_t end_idx,
@@ -671,7 +720,14 @@ static void xhtml_write_spans(EpubBookContext *ctx, EpubStrBuf *sb,
 	while (s < end_idx) {
 		MdSpan sp = pl->spans[s];
 
-		if (is_skipped_export_marker(sp.type)) {
+		if (is_skipped_export_marker(sp.type) || sp.type == MD_MATH_MARKER) {
+			s++;
+			continue;
+		}
+
+		if (sp.type == MD_MATH_INLINE || sp.type == MD_MATH_DISPLAY) {
+			xhtml_emit_math(ctx, sb, raw + sp.start, sp.end - sp.start,
+					sp.type == MD_MATH_DISPLAY);
 			s++;
 			continue;
 		}
@@ -859,6 +915,79 @@ static void start_new_chapter(EpubBookContext *ctx, const char *title, const cha
 	strbuf_init(&ch->body);
 }
 
+static void math_buf_append(char **buf, size_t *len, size_t *cap, const char *s, size_t n)
+{
+	if (!buf || !len || !cap || !s || n == 0) return;
+	if (*len + n + 1 > *cap) {
+		size_t ncap = *cap == 0 ? 128 : *cap;
+		while (ncap < *len + n + 1) ncap *= 2;
+		char *nb = (char *)realloc(*buf, ncap);
+		if (!nb) return;
+		*buf = nb;
+		*cap = ncap;
+	}
+	memcpy(*buf + *len, s, n);
+	*len += n;
+	(*buf)[*len] = '\0';
+}
+
+/** @brief Collect unique inline and display math fragments from every document. */
+static void epub_collect_math(EpubBookContext *ctx, const ExportDocList *docs)
+{
+	if (!ctx || !docs) return;
+	export_math_cache_init(&ctx->math);
+
+	for (size_t d = 0; d < docs->count; ++d) {
+		const Buffer *buf = docs->nodes[d].buf;
+		size_t nlines = buffer_line_count(buf);
+		size_t start = (d < ctx->doc_count && ctx->doc_start_line) ? ctx->doc_start_line[d] : 0;
+		MdFenceState fence;
+		memset(&fence, 0, sizeof(fence));
+		char *block = NULL;
+		size_t block_len = 0, block_cap = 0;
+		bool in_display = false;
+
+		for (size_t r = start; r < nlines; ++r) {
+			const char *raw = buffer_line(buf, r);
+			size_t len = buffer_line_len(buf, r);
+			MdParsedLine pl;
+			md_parse_line_state(raw, len, &fence, &pl);
+
+			if (pl.is_math_block) {
+				bool is_marker = (pl.span_count > 0 && pl.spans[0].type == MD_MATH_MARKER);
+				if (is_marker && !in_display) {
+					in_display = true;
+					block_len = 0;
+					if (block) block[0] = '\0';
+				} else if (is_marker && in_display) {
+					export_math_cache_add(&ctx->math, block ? block : "", block_len, true);
+					in_display = false;
+					block_len = 0;
+					if (block) block[0] = '\0';
+				} else if (in_display) {
+					if (block_len > 0) math_buf_append(&block, &block_len, &block_cap, "\n", 1);
+					math_buf_append(&block, &block_len, &block_cap, raw, len);
+				}
+				md_parsed_line_free(&pl);
+				continue;
+			}
+
+			for (size_t s = 0; s < pl.span_count; ++s) {
+				if (pl.spans[s].type == MD_MATH_INLINE || pl.spans[s].type == MD_MATH_DISPLAY) {
+					export_math_cache_add(&ctx->math, raw + pl.spans[s].start,
+							      pl.spans[s].end - pl.spans[s].start,
+							      pl.spans[s].type == MD_MATH_DISPLAY);
+				}
+			}
+			md_parsed_line_free(&pl);
+		}
+		if (in_display && block_len > 0) {
+			export_math_cache_add(&ctx->math, block, block_len, true);
+		}
+		free(block);
+	}
+}
+
 /** @brief Pre-pass registering all chapters, doc start indices, heading targets, and footnote locations. */
 static bool prescan_book_layout(EpubBookContext *ctx, const ExportDocList *docs,
 								size_t root_body_start, bool split_h1)
@@ -892,7 +1021,8 @@ static bool prescan_book_layout(EpubBookContext *ctx, const ExportDocList *docs,
 
 		bool in_code = false;
 		bool code_open = false;
-		char lang[32] = {0};
+		MdFenceState fence;
+		memset(&fence, 0, sizeof(fence));
 
 		for (size_t r = ctx->doc_start_line[d]; r < nlines; ++r) {
 			const char *raw = buffer_line(buf, r);
@@ -900,7 +1030,8 @@ static bool prescan_book_layout(EpubBookContext *ctx, const ExportDocList *docs,
 			bool was_in_code = in_code;
 
 			MdParsedLine pl;
-			md_parse_line(raw, len, &in_code, lang, sizeof(lang), &pl);
+			md_parse_line_state(raw, len, &fence, &pl);
+			in_code = fence.in_code_block;
 
 			if (pl.is_code_block && pl.span_count > 0 && pl.spans[0].type == MD_CODE_FENCE) {
 				if (d > 0 && !doc_assigned) {
@@ -1028,6 +1159,11 @@ static void process_doc_lines(EpubBookContext *ctx, const ExportDocList *docs, s
 	bool code_tag_open = false;
 	bool doc_assigned = (doc_idx == 0);
 	char lang[32] = {0};
+	MdFenceState fence;
+	memset(&fence, 0, sizeof(fence));
+	char *math_block = NULL;
+	size_t math_block_len = 0, math_block_cap = 0;
+	bool math_open = false;
 
 	EpubInternalChapter *cur_ch = &ctx->chapters[ctx->active_ch_idx];
 
@@ -1044,7 +1180,32 @@ static void process_doc_lines(EpubBookContext *ctx, const ExportDocList *docs, s
 		bool was_in_code = in_code;
 
 		MdParsedLine pl;
-		md_parse_line(raw, len, &in_code, lang, sizeof(lang), &pl);
+		md_parse_line_state(raw, len, &fence, &pl);
+		in_code = fence.in_code_block;
+		if (pl.code_lang[0]) snprintf(lang, sizeof(lang), "%s", pl.code_lang);
+		else if (!in_code) lang[0] = '\0';
+
+		if (pl.is_math_block) {
+			bool is_marker = (pl.span_count > 0 && pl.spans[0].type == MD_MATH_MARKER);
+			if (is_marker && !math_open) {
+				close_xhtml_block(&cur_ch->body, &blk);
+				math_open = true;
+				math_block_len = 0;
+				if (math_block) math_block[0] = '\0';
+			} else if (is_marker && math_open) {
+				strbuf_puts(&cur_ch->body, "<div class=\"math-display\">");
+				xhtml_emit_math(ctx, &cur_ch->body, math_block ? math_block : "", math_block_len, true);
+				strbuf_puts(&cur_ch->body, "</div>\n");
+				math_open = false;
+				math_block_len = 0;
+				if (math_block) math_block[0] = '\0';
+			} else if (math_open) {
+				if (math_block_len > 0) math_buf_append(&math_block, &math_block_len, &math_block_cap, "\n", 1);
+				math_buf_append(&math_block, &math_block_len, &math_block_cap, raw, len);
+			}
+			md_parsed_line_free(&pl);
+			continue;
+		}
 
 		/* Fenced code block transitions */
 		if (pl.is_code_block && pl.span_count > 0 && pl.spans[0].type == MD_CODE_FENCE) {
@@ -1338,6 +1499,13 @@ static void process_doc_lines(EpubBookContext *ctx, const ExportDocList *docs, s
 
 		md_parsed_line_free(&pl);
 	}
+
+	if (math_open) {
+		strbuf_puts(&cur_ch->body, "<div class=\"math-display\">");
+		xhtml_emit_math(ctx, &cur_ch->body, math_block ? math_block : "", math_block_len, true);
+		strbuf_puts(&cur_ch->body, "</div>\n");
+	}
+	free(math_block);
 
 	if (code_tag_open) strbuf_puts(&cur_ch->body, "</code></pre>\n");
 	close_xhtml_block(&cur_ch->body, &blk);
@@ -1835,7 +2003,10 @@ static const char *get_default_epub_css(void)
 		   ".noteref { text-decoration: none; font-size: 0.8em; vertical-align: super; }\n"
 		   ".footnote { font-size: 0.85em; border-top: 1px solid #eee; margin-top: 2em; padding-top: 0.5em; }\n"
 		   ".fnback { text-decoration: none; margin-left: 0.4em; }\n"
-		   "img { max-width: 100%; height: auto; }\n";
+		   "img { max-width: 100%; height: auto; }\n"
+		   "img.math-inline { height: 1.15em; width: auto; vertical-align: middle; }\n"
+		   "img.math-display { display: block; margin: 0.9em auto; max-width: 100%; height: auto; }\n"
+		   "div.math-display { text-align: center; margin: 0.9em 0; }\n";
 }
 
 /* =========================================================================
@@ -1912,6 +2083,8 @@ static void free_book_context(EpubBookContext *ctx, char **chapter_htmls,
 	free(ctx->doc_start_line);
 	free(ctx->heading_targets);
 	free(ctx->fn_locs);
+	free(ctx->images);
+	export_math_cache_free(&ctx->math);
 	free(ctx);
 }
 
@@ -1990,6 +2163,33 @@ bool export_builtin_epub(const ExportDocList *docs, const char *out_path,
 		set_str(err_msg, err_cap, "Out of memory planning EPUB chapters");
 		free_book_context(ctx, NULL, NULL, NULL, NULL);
 		return false;
+	}
+
+	epub_set_warning(NULL);
+	epub_collect_math(ctx, docs);
+	if (ctx->math.count > 0) {
+		char missing[128];
+		if (export_math_missing_tools(missing, sizeof(missing))) {
+			char warn[512];
+			snprintf(warn, sizeof(warn),
+				 "%s; exporting math as source instead of PNG images",
+				 missing);
+			epub_set_warning(warn);
+			report_progress(&opts, 2, 6, "Skipping LaTeX math rendering (tools unavailable)");
+		} else {
+			report_progress(&opts, 2, 6, "Rendering LaTeX math to PNG images");
+			(void)export_math_cache_render(&ctx->math);
+			bool any_rendered = false;
+			for (size_t i = 0; i < ctx->math.count; ++i) {
+				if (ctx->math.items[i].rendered) {
+					any_rendered = true;
+					break;
+				}
+			}
+			if (!any_rendered) {
+				epub_set_warning("LaTeX math could not be rendered; exporting math as source instead of PNG images");
+			}
+		}
 	}
 
 	ctx->active_ch_idx = 0;

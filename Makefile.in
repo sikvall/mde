@@ -66,7 +66,7 @@ TEST_TARGET     := $(BIN_DIR)/test_runner
 FUZZ_TARGET     := $(BIN_DIR)/fuzz_runner
 
 MDE_OBJS        := $(filter-out $(OBJ_DIR)/md2epub_main.o,$(OBJS))
-MD2EPUB_MODULES := md2epub_main export_epub export export_html export_xml \
+MD2EPUB_MODULES := md2epub_main export_epub export_math export export_html export_xml \
                    export_latex export_man buffer markdown utf8 undo
 MD2EPUB_OBJS    := $(patsubst %,$(OBJ_DIR)/%.o,$(MD2EPUB_MODULES))
 LIB_OBJS        := $(filter-out $(OBJ_DIR)/main.o $(OBJ_DIR)/md2epub_main.o,$(OBJS))

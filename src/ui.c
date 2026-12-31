@@ -181,15 +181,15 @@ static void draw_editor_pane(Editor *ed, int start_col, int width, int start_row
 	int text_height = height - 1;
 	if (text_height <= 0) return;
 
-	/* Track multi-line code block state up to scroll_row */
-	bool in_code_block = false;
-	char code_lang[32] = {0};
+	/* Track multi-line code-fence and display-math state up to scroll_row */
+	MdFenceState fence;
+	memset(&fence, 0, sizeof(fence));
 	for (size_t r = 0; r < ed->scroll_row; ++r) {
 		if (r >= total_lines) break;
 		const char *l = buffer_line(&ed->buffer, r);
 		size_t len = buffer_line_len(&ed->buffer, r);
 		MdParsedLine pl;
-		md_parse_line(l, len, &in_code_block, code_lang, sizeof(code_lang), &pl);
+		md_parse_line_state(l, len, &fence, &pl);
 		md_parsed_line_free(&pl);
 	}
 
@@ -219,7 +219,7 @@ static void draw_editor_pane(Editor *ed, int start_col, int width, int start_row
 				size_t raw_len = buffer_line_len(&ed->buffer, row_idx);
 
 				MdParsedLine pl;
-				md_parse_line(raw, raw_len, &in_code_block, code_lang, sizeof(code_lang), &pl);
+				md_parse_line_state(raw, raw_len, &fence, &pl);
 				if (pl.is_table_row && row_idx + 1 < total_lines &&
 					md_is_table_separator(buffer_line(&ed->buffer, row_idx + 1),
 										  buffer_line_len(&ed->buffer, row_idx + 1))) {
@@ -426,7 +426,7 @@ static void draw_editor_pane(Editor *ed, int start_col, int width, int start_row
 			size_t raw_len = buffer_line_len(&ed->buffer, row_idx);
 
 			MdParsedLine pl;
-			md_parse_line(raw, raw_len, &in_code_block, code_lang, sizeof(code_lang), &pl);
+			md_parse_line_state(raw, raw_len, &fence, &pl);
 			if (pl.is_table_row && row_idx + 1 < total_lines &&
 				md_is_table_separator(buffer_line(&ed->buffer, row_idx + 1),
 									  buffer_line_len(&ed->buffer, row_idx + 1))) {

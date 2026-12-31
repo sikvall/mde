@@ -1,4 +1,4 @@
-.TH MDE 1 "December 2026" "mde 0.3.1" "User Commands"
+.TH MDE 1 "December 2026" "mde 0.3.2" "User Commands"
 .SH NAME
 mde \- full-screen text-mode Markdown editor
 .SH SYNOPSIS
@@ -341,6 +341,11 @@ Referenced local images (\fI![alt](images/pic.png)\fR) are automatically copied 
 bundled into the archive's \fIEPUB/images/\fR directory with matching MIME types
 declared in \fIEPUB/package.opf\fR. When a cover image is specified, an explicit
 \fIEPUB/cover.xhtml\fR cover page is generated and placed first in the spine.
+LaTeX math (\fI$...$\fR, \fI$$...$$\fR, \fI\\(...\\)\fR, \fI\\[...\\]\fR) is rendered
+to PNG pictures with \fBlatex\fR(1) and \fBdvipng\fR(1) and embedded in the EPUB
+instead of printing the math source. Currency amounts such as \fI$5\fR remain
+plain text. If those tools are unavailable, export warns and keeps the original
+math codes.
 The archive strictly follows the Open Container Format (OCF) standard, writing an
 uncompressed \fImimetype\fR file at offset 0.
 .SS Standalone CLI Tool

@@ -5502,6 +5502,148 @@ static void test_colon_indentation_and_deflists(void)
 	rmdir(tmpdir);
 }
 
+/** @brief Verify LaTeX math lexing and EPUB PNG embedding. */
+static void test_latex_math_epub(void)
+{
+	printf("--- Testing LaTeX Math Lexing & EPUB PNG Embedding ---\n");
+
+	bool in_code = false;
+	char lang[32] = {0};
+	MdParsedLine pl;
+
+	const char *inline_math = "Energy $E=mc^2$ and Euler \\(e^{i\\pi}+1=0\\).";
+	md_parse_line(inline_math, strlen(inline_math), &in_code, lang, sizeof(lang), &pl);
+	bool found_inline = false, found_paren = false;
+	for (size_t s = 0; s < pl.span_count; ++s) {
+		if (pl.spans[s].type == MD_MATH_INLINE) {
+			size_t n = pl.spans[s].end - pl.spans[s].start;
+			if (n == 6 && memcmp(inline_math + pl.spans[s].start, "E=mc^2", 6) == 0) found_inline = true;
+			if (n == strlen("e^{i\\pi}+1=0") &&
+			    memcmp(inline_math + pl.spans[s].start, "e^{i\\pi}+1=0", n) == 0) found_paren = true;
+		}
+	}
+	TEST_ASSERT(found_inline, "Lexer recognizes $E=mc^2$ as inline math");
+	TEST_ASSERT(found_paren, "Lexer recognizes \\(e^{i\\pi}+1=0\\) as inline math");
+	md_parsed_line_free(&pl);
+
+	const char *currency = "Prices $5 and $10 stay plain text.";
+	md_parse_line(currency, strlen(currency), &in_code, lang, sizeof(lang), &pl);
+	bool currency_as_math = false;
+	for (size_t s = 0; s < pl.span_count; ++s) {
+		if (pl.spans[s].type == MD_MATH_INLINE || pl.spans[s].type == MD_MATH_DISPLAY) {
+			currency_as_math = true;
+		}
+	}
+	TEST_ASSERT(!currency_as_math, "Currency amounts are not parsed as math");
+	md_parsed_line_free(&pl);
+
+	MdFenceState fence;
+	memset(&fence, 0, sizeof(fence));
+	md_parse_line_state("$$", 2, &fence, &pl);
+	TEST_ASSERT(pl.is_math_block && fence.in_math_block, "Opening $$ starts a display-math block");
+	md_parsed_line_free(&pl);
+	md_parse_line_state("\\int_0^1 x^2 dx", 15, &fence, &pl);
+	TEST_ASSERT(pl.is_math_block && pl.span_count > 0 && pl.spans[0].type == MD_MATH_DISPLAY,
+		    "Display-math block body is MD_MATH_DISPLAY");
+	md_parsed_line_free(&pl);
+	md_parse_line_state("$$", 2, &fence, &pl);
+	TEST_ASSERT(pl.is_math_block && !fence.in_math_block, "Closing $$ ends the display-math block");
+	md_parsed_line_free(&pl);
+
+	Buffer buf;
+	buffer_init(&buf);
+	test_buf_add_line(&buf, "# Math");
+	test_buf_add_line(&buf, "");
+	test_buf_add_line(&buf, "Inline $E=mc^2$ formula.");
+	test_buf_add_line(&buf, "");
+	test_buf_add_line(&buf, "$$");
+	test_buf_add_line(&buf, "\\frac{1}{2}");
+	test_buf_add_line(&buf, "$$");
+
+	const char *epub_path = "/tmp/test_mde_math.epub";
+	char err[256] = {0};
+	EpubOptions opts;
+	epub_options_init(&opts);
+	bool ok = epub_convert_buffer(&buf, epub_path, &opts, err, sizeof(err));
+	TEST_ASSERT(ok, "EPUB export with LaTeX math succeeds");
+
+	int errcode = 0;
+	struct zip *za = zip_open(epub_path, ZIP_RDONLY, &errcode);
+	TEST_ASSERT(za != NULL, "Math EPUB is a valid zip archive");
+	if (za) {
+		char *ch = zip_test_read_entry(za, "EPUB/ch001.xhtml", NULL);
+		TEST_ASSERT(ch != NULL, "Math EPUB chapter exists");
+		if (ch) {
+			bool rendered = strstr(ch, "class=\"math-inline\"") != NULL &&
+					strstr(ch, "class=\"math-display\"") != NULL &&
+					strstr(ch, "<img ") != NULL;
+			bool fallback = strstr(ch, "$E=mc^2$") != NULL;
+			TEST_ASSERT(rendered || fallback, "EPUB chapter embeds math pictures or falls back to source");
+			if (rendered) {
+				TEST_ASSERT(epub_last_warning()[0] == '\0',
+					    "Successful math rendering leaves no EPUB warning");
+				TEST_ASSERT(strstr(ch, "$E=mc^2$") == NULL, "Rendered EPUB chapter does not print inline math codes");
+				TEST_ASSERT(strstr(ch, "$$") == NULL, "Rendered EPUB chapter does not print display math codes");
+				struct zip_stat zst;
+				TEST_ASSERT(zip_stat(za, "EPUB/images/img_001.png", 0, &zst) == 0,
+					    "Inline math PNG is bundled in EPUB/images/");
+				zip_uint64_t png_sz = 0;
+				char *png = zip_test_read_entry(za, "EPUB/images/img_001.png", &png_sz);
+				TEST_ASSERT(png != NULL && png_sz >= 8 &&
+					    (unsigned char)png[0] == 0x89 && png[1] == 'P' && png[2] == 'N' && png[3] == 'G',
+					    "Bundled math image is a PNG");
+				free(png);
+			} else {
+				TEST_ASSERT(epub_last_warning()[0] != '\0',
+					    "Missing math rendering tools produce an EPUB warning");
+			}
+			free(ch);
+		}
+		char *css = zip_test_read_entry(za, "EPUB/stylesheet.css", NULL);
+		TEST_ASSERT(css != NULL && strstr(css, "img.math-inline") != NULL,
+			    "EPUB stylesheet defines math image rules");
+		free(css);
+		zip_close(za);
+	}
+
+	/* Force a missing toolchain and confirm export still succeeds with a warning. */
+	char *saved_path = getenv("PATH") ? strdup(getenv("PATH")) : NULL;
+	TEST_ASSERT(setenv("PATH", "/no/mde/latex/tools", 1) == 0,
+		    "PATH can be cleared of latex tools for fallback testing");
+	const char *fallback_epub = "/tmp/test_mde_math_nolatex.epub";
+	char fallback_err[256] = {0};
+	bool fallback_ok = epub_convert_buffer(&buf, fallback_epub, &opts, fallback_err, sizeof(fallback_err));
+	TEST_ASSERT(fallback_ok, "EPUB export succeeds when latex is not installed");
+	TEST_ASSERT(epub_last_warning()[0] != '\0' &&
+		    (strstr(epub_last_warning(), "latex") != NULL ||
+		     strstr(epub_last_warning(), "dvipng") != NULL),
+		    "Missing latex toolchain records a warning");
+	if (fallback_ok) {
+		int ferr = 0;
+		struct zip *fz = zip_open(fallback_epub, ZIP_RDONLY, &ferr);
+		TEST_ASSERT(fz != NULL, "Fallback math EPUB is a valid zip archive");
+		if (fz) {
+			char *fch = zip_test_read_entry(fz, "EPUB/ch001.xhtml", NULL);
+			TEST_ASSERT(fch != NULL && strstr(fch, "$E=mc^2$") != NULL,
+				    "Missing latex keeps original math source in the EPUB");
+			TEST_ASSERT(fch == NULL || strstr(fch, "class=\"math-inline\"") == NULL,
+				    "Missing latex does not emit math picture tags");
+			free(fch);
+			zip_close(fz);
+		}
+	}
+	if (saved_path) {
+		setenv("PATH", saved_path, 1);
+		free(saved_path);
+	} else {
+		unsetenv("PATH");
+	}
+	remove(fallback_epub);
+
+	buffer_free(&buf);
+	remove(epub_path);
+}
+
 int main(void)
 {
 	setlocale(LC_ALL, "");
@@ -5552,6 +5694,8 @@ int main(void)
 	test_background_reload_and_cursor_preservation();
 	test_list_formatting_improvements();
 	test_colon_indentation_and_deflists();
+
+	test_latex_math_epub();
 
 	printf("==========================================\n");
 	printf("Test Results: %d / %d tests passed (%.1f%%)\n",
