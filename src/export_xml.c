@@ -30,8 +30,34 @@ static void xml_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 							const ExportRefTable *refs)
 {
 	size_t s = start_idx;
+	int bold = 0, italic = 0, bold_italic = 0, strike = 0;
 	while (s < end_idx) {
 		MdSpan sp = pl->spans[s];
+
+		if (sp.type == MD_BOLD_MARKER) {
+			fputs(bold > 0 ? "</bold>" : "<bold>", f);
+			bold = bold > 0 ? bold - 1 : bold + 1;
+			s++;
+			continue;
+		}
+		if (sp.type == MD_ITALIC_MARKER) {
+			fputs(italic > 0 ? "</italic>" : "<italic>", f);
+			italic = italic > 0 ? italic - 1 : italic + 1;
+			s++;
+			continue;
+		}
+		if (sp.type == MD_BOLD_ITALIC_MARKER) {
+			fputs(bold_italic > 0 ? "</bolditalic>" : "<bolditalic>", f);
+			bold_italic = bold_italic > 0 ? bold_italic - 1 : bold_italic + 1;
+			s++;
+			continue;
+		}
+		if (sp.type == MD_STRIKE_MARKER) {
+			fputs(strike > 0 ? "</strike>" : "<strike>", f);
+			strike = strike > 0 ? strike - 1 : strike + 1;
+			s++;
+			continue;
+		}
 
 		if (is_skipped_export_marker(sp.type)) {
 			s++;
@@ -108,16 +134,10 @@ static void xml_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 		size_t tlen = sp.end - sp.start;
 		switch (sp.type) {
 		case MD_BOLD_TEXT:
-			fputs("<bold>", f); xml_escape(f, txt, tlen); fputs("</bold>", f);
-			break;
 		case MD_ITALIC_TEXT:
-			fputs("<italic>", f); xml_escape(f, txt, tlen); fputs("</italic>", f);
-			break;
 		case MD_BOLD_ITALIC_TEXT:
-			fputs("<bolditalic>", f); xml_escape(f, txt, tlen); fputs("</bolditalic>", f);
-			break;
 		case MD_STRIKE_TEXT:
-			fputs("<strike>", f); xml_escape(f, txt, tlen); fputs("</strike>", f);
+			xml_escape(f, txt, tlen);
 			break;
 		case MD_INLINE_CODE_TEXT:
 			fputs("<code>", f); xml_escape(f, txt, tlen); fputs("</code>", f);
@@ -128,6 +148,10 @@ static void xml_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 		}
 		s++;
 	}
+	while (strike-- > 0) fputs("</strike>", f);
+	while (bold_italic-- > 0) fputs("</bolditalic>", f);
+	while (italic-- > 0) fputs("</italic>", f);
+	while (bold-- > 0) fputs("</bold>", f);
 }
 
 typedef enum {

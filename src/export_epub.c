@@ -720,8 +720,34 @@ static void xhtml_write_spans(EpubBookContext *ctx, EpubStrBuf *sb,
 									 ? &ctx->doc_refs[doc_idx]
 									 : NULL;
 
+	int bold = 0, italic = 0, bold_italic = 0, strike = 0;
 	while (s < end_idx) {
 		MdSpan sp = pl->spans[s];
+
+		if (sp.type == MD_BOLD_MARKER) {
+			strbuf_puts(sb, bold > 0 ? "</strong>" : "<strong>");
+			bold = bold > 0 ? bold - 1 : bold + 1;
+			s++;
+			continue;
+		}
+		if (sp.type == MD_ITALIC_MARKER) {
+			strbuf_puts(sb, italic > 0 ? "</em>" : "<em>");
+			italic = italic > 0 ? italic - 1 : italic + 1;
+			s++;
+			continue;
+		}
+		if (sp.type == MD_BOLD_ITALIC_MARKER) {
+			strbuf_puts(sb, bold_italic > 0 ? "</em></strong>" : "<strong><em>");
+			bold_italic = bold_italic > 0 ? bold_italic - 1 : bold_italic + 1;
+			s++;
+			continue;
+		}
+		if (sp.type == MD_STRIKE_MARKER) {
+			strbuf_puts(sb, strike > 0 ? "</del>" : "<del>");
+			strike = strike > 0 ? strike - 1 : strike + 1;
+			s++;
+			continue;
+		}
 
 		if (is_skipped_export_marker(sp.type) || sp.type == MD_MATH_MARKER) {
 			s++;
@@ -882,16 +908,10 @@ static void xhtml_write_spans(EpubBookContext *ctx, EpubStrBuf *sb,
 
 		switch (sp.type) {
 		case MD_BOLD_TEXT:
-			strbuf_puts(sb, "<strong>"); strbuf_xml_escape_smart(sb, txt, tlen); strbuf_puts(sb, "</strong>");
-			break;
 		case MD_ITALIC_TEXT:
-			strbuf_puts(sb, "<em>"); strbuf_xml_escape_smart(sb, txt, tlen); strbuf_puts(sb, "</em>");
-			break;
 		case MD_BOLD_ITALIC_TEXT:
-			strbuf_puts(sb, "<strong><em>"); strbuf_xml_escape_smart(sb, txt, tlen); strbuf_puts(sb, "</em></strong>");
-			break;
 		case MD_STRIKE_TEXT:
-			strbuf_puts(sb, "<del>"); strbuf_xml_escape_smart(sb, txt, tlen); strbuf_puts(sb, "</del>");
+			strbuf_xml_escape_smart(sb, txt, tlen);
 			break;
 		case MD_INLINE_CODE_TEXT:
 			strbuf_puts(sb, "<code>"); strbuf_xml_escape(sb, txt, tlen); strbuf_puts(sb, "</code>");
@@ -902,6 +922,10 @@ static void xhtml_write_spans(EpubBookContext *ctx, EpubStrBuf *sb,
 		}
 		s++;
 	}
+	while (strike-- > 0) strbuf_puts(sb, "</del>");
+	while (bold_italic-- > 0) strbuf_puts(sb, "</em></strong>");
+	while (italic-- > 0) strbuf_puts(sb, "</em>");
+	while (bold-- > 0) strbuf_puts(sb, "</strong>");
 }
 
 static void start_new_chapter(EpubBookContext *ctx, const char *title, const char *doc_anchor)

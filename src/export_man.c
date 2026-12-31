@@ -105,8 +105,28 @@ static void man_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 							bool *at_line_start, const ExportRefTable *refs)
 {
 	size_t s = start_idx;
+	int bold = 0, italic = 0, bold_italic = 0;
 	while (s < end_idx) {
 		MdSpan sp = pl->spans[s];
+
+		if (sp.type == MD_BOLD_MARKER) {
+			fputs(bold > 0 ? "\\fR" : "\\fB", f);
+			bold = bold > 0 ? bold - 1 : bold + 1;
+			s++;
+			continue;
+		}
+		if (sp.type == MD_ITALIC_MARKER) {
+			fputs(italic > 0 ? "\\fR" : "\\fI", f);
+			italic = italic > 0 ? italic - 1 : italic + 1;
+			s++;
+			continue;
+		}
+		if (sp.type == MD_BOLD_ITALIC_MARKER) {
+			fputs(bold_italic > 0 ? "\\fR" : "\\f(BI", f);
+			bold_italic = bold_italic > 0 ? bold_italic - 1 : bold_italic + 1;
+			s++;
+			continue;
+		}
 
 		if (is_skipped_export_marker(sp.type)) {
 			s++;
@@ -202,22 +222,18 @@ static void man_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 		bool inside = false;
 		switch (sp.type) {
 		case MD_BOLD_TEXT:
+		case MD_ITALIC_TEXT:
+		case MD_BOLD_ITALIC_TEXT:
+			man_escape_text(f, txt, tlen, &inside);
+			if (at_line_start) *at_line_start = false;
+			break;
 		case MD_INLINE_CODE_TEXT:
 			fputs("\\fB", f);
 			man_escape_text(f, txt, tlen, &inside);
 			fputs("\\fR", f);
-			if (at_line_start) *at_line_start = false;
-			break;
-		case MD_ITALIC_TEXT:
-			fputs("\\fI", f);
-			man_escape_text(f, txt, tlen, &inside);
-			fputs("\\fR", f);
-			if (at_line_start) *at_line_start = false;
-			break;
-		case MD_BOLD_ITALIC_TEXT:
-			fputs("\\f(BI", f);
-			man_escape_text(f, txt, tlen, &inside);
-			fputs("\\fR", f);
+			if (bold > 0) fputs("\\fB", f);
+			else if (bold_italic > 0) fputs("\\f(BI", f);
+			else if (italic > 0) fputs("\\fI", f);
 			if (at_line_start) *at_line_start = false;
 			break;
 		default:
@@ -226,6 +242,7 @@ static void man_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 		}
 		s++;
 	}
+	if (bold > 0 || italic > 0 || bold_italic > 0) fputs("\\fR", f);
 }
 
 /** @brief Emit plain heading text (stripped of markers) inside a quoted `.SH` or `.SS` line. */

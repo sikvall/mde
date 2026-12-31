@@ -283,6 +283,86 @@ static bool md_is_word_char(unsigned char c)
 }
 
 /**
+ * @brief If a closed math construct starts at i, return its exclusive end index.
+ * @return End index past the closing delimiter, or i when no math span starts here.
+ */
+static size_t md_math_end(const char *text, size_t text_len, size_t i)
+{
+	if (!text || i >= text_len) return i;
+
+	if (text[i] == '\\' && i + 1 < text_len && (text[i + 1] == '(' || text[i + 1] == '[')) {
+		char close_ch = (text[i + 1] == '(') ? ')' : ']';
+		size_t j = i + 2;
+		bool found = false;
+		while (j + 1 < text_len) {
+			if (text[j] == '\\' && text[j + 1] == close_ch) {
+				found = true;
+				break;
+			}
+			if (text[j] == '\\' && j + 1 < text_len) {
+				j += 2;
+				continue;
+			}
+			j++;
+		}
+		if (found && j > i + 2) return j + 2;
+		return i;
+	}
+
+	if (text[i] == '$' && i + 1 < text_len && text[i + 1] == '$') {
+		size_t j = i + 2;
+		while (j + 1 < text_len && !(text[j] == '$' && text[j + 1] == '$')) j++;
+		if (j + 1 < text_len && j > i + 2) return j + 2;
+		return i;
+	}
+
+	if (text[i] == '$' && (i + 1 >= text_len || text[i + 1] != '$') &&
+		i + 1 < text_len && !isspace((unsigned char)text[i + 1])) {
+		size_t j = i + 1;
+		bool found = false;
+		while (j < text_len) {
+			if (text[j] == '\\' && j + 1 < text_len) {
+				j += 2;
+				continue;
+			}
+			if (text[j] == '$') {
+				found = true;
+				break;
+			}
+			j++;
+		}
+		if (found && j > i + 1 && !isspace((unsigned char)text[j - 1]) &&
+			(j + 1 >= text_len || !isdigit((unsigned char)text[j + 1])) &&
+			text[j - 1] != '$') {
+			return j + 1;
+		}
+	}
+
+	return i;
+}
+
+/** @brief If an inline code span starts at i, return its exclusive end index. */
+static size_t md_inline_code_end(const char *text, size_t text_len, size_t i)
+{
+	if (!text || i >= text_len || text[i] != '`') return i;
+	size_t j = i + 1;
+	while (j < text_len && text[j] != '`') j++;
+	if (j < text_len) return j + 1;
+	return i;
+}
+
+/**
+ * @brief Skip a math or inline-code span so emphasis closers ignore nested '*'.
+ * @return Index after the opaque span, or i when nothing opaque starts here.
+ */
+static size_t md_skip_opaque_inline(const char *text, size_t text_len, size_t i)
+{
+	size_t math_end = md_math_end(text, text_len, i);
+	if (math_end > i) return math_end;
+	return md_inline_code_end(text, text_len, i);
+}
+
+/**
  * @brief Parse inline formatting (bold, italic, code, links, images) within a text range.
  */
 static void parse_inlines(const char *text, size_t text_len, size_t base_offset,
@@ -305,79 +385,30 @@ static void parse_inlines(const char *text, size_t text_len, size_t base_offset,
 
 	while (i < text_len) {
 		/* LaTeX math: \(...\), \[...\], $$...$$, $...$ (before generic escapes) */
-		if (text[i] == '\\' && i + 1 < text_len && (text[i + 1] == '(' || text[i + 1] == '[')) {
-			char close_ch = (text[i + 1] == '(') ? ')' : ']';
-			MdTokenType math_type = (text[i + 1] == '(') ? MD_MATH_INLINE : MD_MATH_DISPLAY;
-			size_t j = i + 2;
-			bool found = false;
-			while (j + 1 < text_len) {
-				if (text[j] == '\\' && text[j + 1] == close_ch) {
-					found = true;
-					break;
-				}
-				if (text[j] == '\\' && j + 1 < text_len) {
-					j += 2;
-					continue;
-				}
-				j++;
+		size_t math_end = md_math_end(text, text_len, i);
+		if (math_end > i) {
+			size_t marker_len = 1;
+			MdTokenType math_type = MD_MATH_INLINE;
+			if (text[i] == '\\') {
+				marker_len = 2;
+				math_type = (text[i + 1] == '[') ? MD_MATH_DISPLAY : MD_MATH_INLINE;
+			} else if (i + 1 < text_len && text[i + 1] == '$') {
+				marker_len = 2;
+				math_type = MD_MATH_DISPLAY;
 			}
-			if (found && j > i + 2) {
-				if (i > plain_start) {
-					md_parsed_line_add_span(pl, base_offset + plain_start, base_offset + i, default_type);
-				}
-				md_parsed_line_add_span(pl, base_offset + i, base_offset + i + 2, MD_MATH_MARKER);
-				md_parsed_line_add_span(pl, base_offset + i + 2, base_offset + j, math_type);
-				md_parsed_line_add_span(pl, base_offset + j, base_offset + j + 2, MD_MATH_MARKER);
-				i = j + 2;
-				plain_start = i;
-				continue;
+			if (i > plain_start) {
+				md_parsed_line_add_span(pl, base_offset + plain_start, base_offset + i, default_type);
 			}
-		}
-
-		if (text[i] == '$' && i + 1 < text_len && text[i + 1] == '$') {
-			size_t j = i + 2;
-			while (j + 1 < text_len && !(text[j] == '$' && text[j + 1] == '$')) j++;
-			if (j + 1 < text_len && j > i + 2) {
-				if (i > plain_start) {
-					md_parsed_line_add_span(pl, base_offset + plain_start, base_offset + i, default_type);
-				}
-				md_parsed_line_add_span(pl, base_offset + i, base_offset + i + 2, MD_MATH_MARKER);
-				md_parsed_line_add_span(pl, base_offset + i + 2, base_offset + j, MD_MATH_DISPLAY);
-				md_parsed_line_add_span(pl, base_offset + j, base_offset + j + 2, MD_MATH_MARKER);
-				i = j + 2;
-				plain_start = i;
-				continue;
+			md_parsed_line_add_span(pl, base_offset + i, base_offset + i + marker_len, MD_MATH_MARKER);
+			if (math_end > i + marker_len * 2) {
+				md_parsed_line_add_span(pl, base_offset + i + marker_len,
+							base_offset + math_end - marker_len, math_type);
 			}
-		}
-
-		if (text[i] == '$' && (i + 1 >= text_len || text[i + 1] != '$') &&
-			i + 1 < text_len && !isspace((unsigned char)text[i + 1])) {
-			size_t j = i + 1;
-			bool found = false;
-			while (j < text_len) {
-				if (text[j] == '\\' && j + 1 < text_len) {
-					j += 2;
-					continue;
-				}
-				if (text[j] == '$') {
-					found = true;
-					break;
-				}
-				j++;
-			}
-			if (found && j > i + 1 && !isspace((unsigned char)text[j - 1]) &&
-				(j + 1 >= text_len || !isdigit((unsigned char)text[j + 1])) &&
-				text[j - 1] != '$') {
-				if (i > plain_start) {
-					md_parsed_line_add_span(pl, base_offset + plain_start, base_offset + i, default_type);
-				}
-				md_parsed_line_add_span(pl, base_offset + i, base_offset + i + 1, MD_MATH_MARKER);
-				md_parsed_line_add_span(pl, base_offset + i + 1, base_offset + j, MD_MATH_INLINE);
-				md_parsed_line_add_span(pl, base_offset + j, base_offset + j + 1, MD_MATH_MARKER);
-				i = j + 1;
-				plain_start = i;
-				continue;
-			}
+			md_parsed_line_add_span(pl, base_offset + math_end - marker_len,
+						base_offset + math_end, MD_MATH_MARKER);
+			i = math_end;
+			plain_start = i;
+			continue;
 		}
 
 		/* Escaped character (\* or \UTF-8): advance full UTF-8 character */
@@ -560,14 +591,26 @@ static void parse_inlines(const char *text, size_t text_len, size_t base_offset,
 		/* Bold + Italic: ***text*** */
 		if (i + 2 < text_len && text[i] == '*' && text[i + 1] == '*' && text[i + 2] == '*' && !no_star3) {
 			size_t match = i + 3;
-			while (match + 2 < text_len && !(text[match] == '*' && text[match + 1] == '*' && text[match + 2] == '*')) match++;
-			if (match + 2 < text_len) {
+			bool found_close = false;
+			while (match + 2 < text_len) {
+				size_t skip = md_skip_opaque_inline(text, text_len, match);
+				if (skip > match) {
+					match = skip;
+					continue;
+				}
+				if (text[match] == '*' && text[match + 1] == '*' && text[match + 2] == '*') {
+					found_close = true;
+					break;
+				}
+				match++;
+			}
+			if (found_close) {
 				if (i > plain_start) {
 					md_parsed_line_add_span(pl, base_offset + plain_start, base_offset + i, default_type);
 				}
 				md_parsed_line_add_span(pl, base_offset + i, base_offset + i + 3, MD_BOLD_ITALIC_MARKER);
 				if (match > i + 3) {
-					md_parsed_line_add_span(pl, base_offset + i + 3, base_offset + match, MD_BOLD_ITALIC_TEXT);
+					parse_inlines(text + i + 3, match - (i + 3), base_offset + i + 3, pl, MD_BOLD_ITALIC_TEXT);
 				}
 				md_parsed_line_add_span(pl, base_offset + match, base_offset + match + 3, MD_BOLD_ITALIC_MARKER);
 				i = match + 3;
@@ -589,6 +632,11 @@ static void parse_inlines(const char *text, size_t text_len, size_t base_offset,
 				size_t match = i + 2;
 				bool found_close = false;
 				while (match + 1 < text_len) {
+					size_t skip = md_skip_opaque_inline(text, text_len, match);
+					if (skip > match) {
+						match = skip;
+						continue;
+					}
 					if (text[match] == marker && text[match + 1] == marker) {
 						if (marker == '_' && match + 2 < text_len && md_is_word_char((unsigned char)text[match + 2])) {
 							match++;
@@ -605,7 +653,7 @@ static void parse_inlines(const char *text, size_t text_len, size_t base_offset,
 					}
 					md_parsed_line_add_span(pl, base_offset + i, base_offset + i + 2, MD_BOLD_MARKER);
 					if (match > i + 2) {
-						md_parsed_line_add_span(pl, base_offset + i + 2, base_offset + match, MD_BOLD_TEXT);
+						parse_inlines(text + i + 2, match - (i + 2), base_offset + i + 2, pl, MD_BOLD_TEXT);
 					}
 					md_parsed_line_add_span(pl, base_offset + match, base_offset + match + 2, MD_BOLD_MARKER);
 					i = match + 2;
@@ -620,14 +668,26 @@ static void parse_inlines(const char *text, size_t text_len, size_t base_offset,
 		/* Strikethrough: ~~text~~ */
 		if (i + 1 < text_len && text[i] == '~' && text[i + 1] == '~' && !no_tilde2) {
 			size_t match = i + 2;
-			while (match + 1 < text_len && !(text[match] == '~' && text[match + 1] == '~')) match++;
-			if (match + 1 < text_len) {
+			bool found_close = false;
+			while (match + 1 < text_len) {
+				size_t skip = md_skip_opaque_inline(text, text_len, match);
+				if (skip > match) {
+					match = skip;
+					continue;
+				}
+				if (text[match] == '~' && text[match + 1] == '~') {
+					found_close = true;
+					break;
+				}
+				match++;
+			}
+			if (found_close) {
 				if (i > plain_start) {
 					md_parsed_line_add_span(pl, base_offset + plain_start, base_offset + i, default_type);
 				}
 				md_parsed_line_add_span(pl, base_offset + i, base_offset + i + 2, MD_STRIKE_MARKER);
 				if (match > i + 2) {
-					md_parsed_line_add_span(pl, base_offset + i + 2, base_offset + match, MD_STRIKE_TEXT);
+					parse_inlines(text + i + 2, match - (i + 2), base_offset + i + 2, pl, MD_STRIKE_TEXT);
 				}
 				md_parsed_line_add_span(pl, base_offset + match, base_offset + match + 2, MD_STRIKE_MARKER);
 				i = match + 2;
@@ -649,6 +709,11 @@ static void parse_inlines(const char *text, size_t text_len, size_t base_offset,
 				size_t match = i + 1;
 				bool found_close = false;
 				while (match < text_len) {
+					size_t skip = md_skip_opaque_inline(text, text_len, match);
+					if (skip > match) {
+						match = skip;
+						continue;
+					}
 					if (text[match] == marker) {
 						if (marker == '_' && match + 1 < text_len && md_is_word_char((unsigned char)text[match + 1])) {
 							match++;
@@ -666,7 +731,9 @@ static void parse_inlines(const char *text, size_t text_len, size_t base_offset,
 						md_parsed_line_add_span(pl, base_offset + plain_start, base_offset + i, default_type);
 					}
 					md_parsed_line_add_span(pl, base_offset + i, base_offset + i + 1, MD_ITALIC_MARKER);
-					md_parsed_line_add_span(pl, base_offset + i + 1, base_offset + match, MD_ITALIC_TEXT);
+					if (match > i + 1) {
+						parse_inlines(text + i + 1, match - (i + 1), base_offset + i + 1, pl, MD_ITALIC_TEXT);
+					}
 					md_parsed_line_add_span(pl, base_offset + match, base_offset + match + 1, MD_ITALIC_MARKER);
 					i = match + 1;
 					plain_start = i;

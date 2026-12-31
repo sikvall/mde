@@ -5638,6 +5638,51 @@ static void test_latex_math_epub(void)
 	TEST_ASSERT(found_paren, "Lexer recognizes \\(e^{i\\pi}+1=0\\) as inline math");
 	md_parsed_line_free(&pl);
 
+	const char *emph_cases[] = {
+		"*$E=mc^2$*",
+		"**$E=mc^2$**",
+		"***$E=mc^2$***",
+		"_$E=mc^2$_",
+		"__$E=mc^2$__",
+		"*see $E=mc^2$ here*",
+		"**see $E=mc^2$ here**",
+		"*\\(E=mc^2\\)*",
+		"**\\(E=mc^2\\)**"
+	};
+	for (size_t c = 0; c < sizeof(emph_cases) / sizeof(emph_cases[0]); ++c) {
+		md_parse_line(emph_cases[c], strlen(emph_cases[c]), &in_code, lang, sizeof(lang), &pl);
+		bool found_emph_math = false;
+		for (size_t s = 0; s < pl.span_count; ++s) {
+			if (pl.spans[s].type == MD_MATH_INLINE) {
+				size_t n = pl.spans[s].end - pl.spans[s].start;
+				if ((n == 6 && memcmp(emph_cases[c] + pl.spans[s].start, "E=mc^2", 6) == 0)) {
+					found_emph_math = true;
+				}
+			}
+		}
+		TEST_ASSERT(found_emph_math, "Lexer recognizes inline math enclosed in emphasis");
+		md_parsed_line_free(&pl);
+	}
+
+	const char *star_in_math = "*foo $a*b$ bar*";
+	md_parse_line(star_in_math, strlen(star_in_math), &in_code, lang, sizeof(lang), &pl);
+	bool found_star_math = false;
+	bool italic_closed_early = false;
+	for (size_t s = 0; s < pl.span_count; ++s) {
+		if (pl.spans[s].type == MD_MATH_INLINE) {
+			size_t n = pl.spans[s].end - pl.spans[s].start;
+			if (n == 3 && memcmp(star_in_math + pl.spans[s].start, "a*b", 3) == 0) {
+				found_star_math = true;
+			}
+		}
+		if (pl.spans[s].type == MD_ITALIC_MARKER && pl.spans[s].start == 7) {
+			italic_closed_early = true;
+		}
+	}
+	TEST_ASSERT(found_star_math, "Asterisk inside emphasized math does not end the italic span");
+	TEST_ASSERT(!italic_closed_early, "Italic closer skips '*' that belongs to inline math");
+	md_parsed_line_free(&pl);
+
 	const char *currency = "Prices $5 and $10 stay plain text.";
 	md_parse_line(currency, strlen(currency), &in_code, lang, sizeof(lang), &pl);
 	bool currency_as_math = false;
@@ -5668,6 +5713,8 @@ static void test_latex_math_epub(void)
 	test_buf_add_line(&buf, "");
 	test_buf_add_line(&buf, "Inline $E=mc^2$ formula.");
 	test_buf_add_line(&buf, "");
+	test_buf_add_line(&buf, "Emphasized *$E=mc^2$* and **$a^2+b^2=c^2$** math.");
+	test_buf_add_line(&buf, "");
 	test_buf_add_line(&buf, "$$");
 	test_buf_add_line(&buf, "\\frac{1}{2}");
 	test_buf_add_line(&buf, "$$");
@@ -5694,8 +5741,12 @@ static void test_latex_math_epub(void)
 			if (rendered) {
 				TEST_ASSERT(epub_last_warning()[0] == '\0',
 					    "Successful math rendering leaves no EPUB warning");
-				TEST_ASSERT(strstr(ch, "$E=mc^2$") == NULL, "Rendered EPUB chapter does not print inline math codes");
-				TEST_ASSERT(strstr(ch, "$$") == NULL, "Rendered EPUB chapter does not print display math codes");
+			TEST_ASSERT(strstr(ch, "$E=mc^2$") == NULL, "Rendered EPUB chapter does not print inline math codes");
+			TEST_ASSERT(strstr(ch, "$a^2+b^2=c^2$") == NULL,
+				    "Rendered EPUB chapter does not print emphasized inline math codes");
+			TEST_ASSERT(strstr(ch, "<em>") != NULL && strstr(ch, "<strong>") != NULL,
+				    "Emphasized math stays wrapped in EPUB emphasis tags");
+			TEST_ASSERT(strstr(ch, "$$") == NULL, "Rendered EPUB chapter does not print display math codes");
 				struct zip_stat zst;
 				TEST_ASSERT(zip_stat(za, "EPUB/images/img_001.png", 0, &zst) == 0,
 					    "Inline math PNG is bundled in EPUB/images/");

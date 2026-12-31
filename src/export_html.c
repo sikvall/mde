@@ -45,6 +45,33 @@ static void html_escape_smart(FILE *f, const char *s, size_t len)
 	free(heap_buf);
 }
 
+/** @brief Open or close HTML emphasis tags for a Markdown delimiter span. */
+static bool html_toggle_emph_marker(FILE *f, MdTokenType type,
+				    int *bold, int *italic, int *bold_italic, int *strike)
+{
+	if (type == MD_BOLD_MARKER) {
+		if (*bold > 0) { fputs("</strong>", f); (*bold)--; }
+		else { fputs("<strong>", f); (*bold)++; }
+		return true;
+	}
+	if (type == MD_ITALIC_MARKER) {
+		if (*italic > 0) { fputs("</em>", f); (*italic)--; }
+		else { fputs("<em>", f); (*italic)++; }
+		return true;
+	}
+	if (type == MD_BOLD_ITALIC_MARKER) {
+		if (*bold_italic > 0) { fputs("</em></strong>", f); (*bold_italic)--; }
+		else { fputs("<strong><em>", f); (*bold_italic)++; }
+		return true;
+	}
+	if (type == MD_STRIKE_MARKER) {
+		if (*strike > 0) { fputs("</del>", f); (*strike)--; }
+		else { fputs("<del>", f); (*strike)++; }
+		return true;
+	}
+	return false;
+}
+
 /** @brief Emit inline Markdown spans as HTML5 elements, rewriting internal linked `.md` URLs. */
 static void html_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 							 size_t start_idx, size_t end_idx,
@@ -52,8 +79,14 @@ static void html_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 							 const ExportRefTable *refs)
 {
 	size_t s = start_idx;
+	int bold = 0, italic = 0, bold_italic = 0, strike = 0;
 	while (s < end_idx) {
 		MdSpan sp = pl->spans[s];
+
+		if (html_toggle_emph_marker(f, sp.type, &bold, &italic, &bold_italic, &strike)) {
+			s++;
+			continue;
+		}
 
 		if (is_skipped_export_marker(sp.type)) {
 			s++;
@@ -141,16 +174,10 @@ static void html_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 
 		switch (sp.type) {
 		case MD_BOLD_TEXT:
-			fputs("<strong>", f); html_escape_smart(f, txt, tlen); fputs("</strong>", f);
-			break;
 		case MD_ITALIC_TEXT:
-			fputs("<em>", f); html_escape_smart(f, txt, tlen); fputs("</em>", f);
-			break;
 		case MD_BOLD_ITALIC_TEXT:
-			fputs("<strong><em>", f); html_escape_smart(f, txt, tlen); fputs("</em></strong>", f);
-			break;
 		case MD_STRIKE_TEXT:
-			fputs("<del>", f); html_escape_smart(f, txt, tlen); fputs("</del>", f);
+			html_escape_smart(f, txt, tlen);
 			break;
 		case MD_INLINE_CODE_TEXT:
 			fputs("<code>", f); html_escape(f, txt, tlen); fputs("</code>", f);
@@ -161,6 +188,10 @@ static void html_write_spans(FILE *f, const char *raw, const MdParsedLine *pl,
 		}
 		s++;
 	}
+	while (strike-- > 0) fputs("</del>", f);
+	while (bold_italic-- > 0) fputs("</em></strong>", f);
+	while (italic-- > 0) fputs("</em>", f);
+	while (bold-- > 0) fputs("</strong>", f);
 }
 
 typedef enum {
