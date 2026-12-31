@@ -232,6 +232,9 @@ typedef struct {
 	size_t image_cap;
 	ExportMathCache math;
 	int current_play_order;
+	bool has_title_page;          /**< true when YAML front matter requested a title page */
+	bool titlepage_author;        /**< true when author came from YAML or CLI */
+	bool titlepage_date;          /**< true when date came from YAML or CLI */
 } EpubBookContext;
 
 /* =========================================================================
@@ -1009,7 +1012,8 @@ static bool prescan_book_layout(EpubBookContext *ctx, const ExportDocList *docs,
 		export_ref_table_collect(&ctx->doc_refs[d], docs->nodes[d].buf, s_line);
 	}
 
-	const char *init_title = docs->nodes[0].title[0] ? docs->nodes[0].title : "Introduction";
+	const char *init_title = ctx->meta.title[0] ? ctx->meta.title :
+				 (docs->nodes[0].title[0] ? docs->nodes[0].title : "Introduction");
 	start_new_chapter(ctx, init_title, docs->nodes[0].anchor_id);
 	bool ch_has_body = false;
 
@@ -1511,6 +1515,30 @@ static void process_doc_lines(EpubBookContext *ctx, const ExportDocList *docs, s
 	close_xhtml_block(&cur_ch->body, &blk);
 }
 
+/** @brief Use the document title as the first section heading when that chapter has no H1. */
+static void ensure_first_chapter_heading(EpubBookContext *ctx)
+{
+	if (!ctx || ctx->chapter_count == 0) return;
+
+	EpubInternalChapter *ch = &ctx->chapters[0];
+	if (ch->body.data && strstr(ch->body.data, "<h1") != NULL) return;
+
+	const char *title = ch->title[0] ? ch->title :
+			    (ctx->meta.title[0] ? ctx->meta.title : "Introduction");
+	EpubStrBuf nb;
+	strbuf_init(&nb);
+	if (!nb.data) return;
+
+	strbuf_puts(&nb, "<h1>");
+	strbuf_xml_escape(&nb, title, strlen(title));
+	strbuf_puts(&nb, "</h1>\n");
+	if (ch->body.data) strbuf_puts(&nb, ch->body.data);
+	if (!nb.data) return;
+
+	strbuf_free(&ch->body);
+	ch->body = nb;
+}
+
 /* =========================================================================
  * Full Document XHTML Wrapper Generator
  * ========================================================================= */
@@ -1629,6 +1657,12 @@ static char *build_nav_xhtml(const EpubBookContext *ctx)
 	strbuf_puts(&sb, "    <h1>Table of Contents</h1>\n");
 	strbuf_puts(&sb, "    <ol>\n");
 
+	if (ctx->has_title_page) {
+		strbuf_puts(&sb, "      <li><a href=\"titlepage.xhtml\">");
+		strbuf_xml_escape(&sb, ctx->meta.title, strlen(ctx->meta.title));
+		strbuf_puts(&sb, "</a></li>\n");
+	}
+
 	for (size_t i = 0; i < ctx->chapter_count; ++i) {
 		const EpubInternalChapter *ch = &ctx->chapters[i];
 		strbuf_printf(&sb, "      <li><a href=\"%s\">", ch->filename);
@@ -1656,6 +1690,9 @@ static char *build_nav_xhtml(const EpubBookContext *ctx)
 	strbuf_puts(&sb, "    <ol>\n");
 	if (find_cover_image(ctx) != NULL) {
 		strbuf_puts(&sb, "      <li><a epub:type=\"cover\" href=\"cover.xhtml\">Cover</a></li>\n");
+	}
+	if (ctx->has_title_page) {
+		strbuf_puts(&sb, "      <li><a epub:type=\"titlepage\" href=\"titlepage.xhtml\">Title Page</a></li>\n");
 	}
 	strbuf_puts(&sb, "      <li><a epub:type=\"toc\" href=\"nav.xhtml#toc\">Table of Contents</a></li>\n");
 	if (ctx->chapter_count > 0) {
@@ -1698,6 +1735,15 @@ static char *build_toc_ncx(const EpubBookContext *ctx)
 	strbuf_puts(&sb, "  <navMap>\n");
 
 	int play_order = 1;
+	if (ctx->has_title_page) {
+		strbuf_printf(&sb, "    <navPoint id=\"navPoint-%d\" playOrder=\"%d\">\n", play_order, play_order);
+		play_order++;
+		strbuf_puts(&sb, "      <navLabel><text>");
+		strbuf_xml_escape(&sb, ctx->meta.title, strlen(ctx->meta.title));
+		strbuf_puts(&sb, "</text></navLabel>\n");
+		strbuf_puts(&sb, "      <content src=\"titlepage.xhtml\" />\n");
+		strbuf_puts(&sb, "    </navPoint>\n");
+	}
 	for (size_t i = 0; i < ctx->chapter_count; ++i) {
 		const EpubInternalChapter *ch = &ctx->chapters[i];
 		strbuf_printf(&sb, "    <navPoint id=\"navPoint-%d\" playOrder=\"%d\">\n", play_order, play_order);
@@ -1774,6 +1820,63 @@ static char *build_cover_xhtml(const EpubBookContext *ctx, const EpubBundledImag
 	return sb.data;
 }
 
+static void titlepage_emit_line(EpubStrBuf *sb, const char *cls, const char *text)
+{
+	if (!sb || !text || !text[0]) return;
+	strbuf_printf(sb, "    <p class=\"%s\">", cls);
+	strbuf_xml_escape(sb, text, strlen(text));
+	strbuf_puts(sb, "</p>\n");
+}
+
+/** @brief Build a publication title page from the document YAML metadata. */
+static char *build_titlepage_xhtml(const EpubBookContext *ctx)
+{
+	if (!ctx) return NULL;
+	EpubStrBuf sb;
+	strbuf_init(&sb);
+	const char *lang = ctx->meta.language[0] ? ctx->meta.language : "en";
+
+	strbuf_puts(&sb, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+	if (ctx->version == EPUB_VERSION_3) {
+		strbuf_puts(&sb, "<!DOCTYPE html>\n");
+		strbuf_puts(&sb, "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"");
+		strbuf_xml_escape_cstr(&sb, lang);
+		strbuf_puts(&sb, "\" lang=\"");
+		strbuf_xml_escape_cstr(&sb, lang);
+		strbuf_puts(&sb, "\">\n");
+		strbuf_puts(&sb, "<head>\n  <meta charset=\"utf-8\" />\n");
+	} else {
+		strbuf_puts(&sb, "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.1//EN\" \"http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd\">\n");
+		strbuf_puts(&sb, "<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"");
+		strbuf_xml_escape_cstr(&sb, lang);
+		strbuf_puts(&sb, "\">\n");
+		strbuf_puts(&sb, "<head>\n  <meta http-equiv=\"Content-Type\" content=\"application/xhtml+xml; charset=utf-8\" />\n");
+	}
+	strbuf_puts(&sb, "  <title>");
+	strbuf_xml_escape(&sb, ctx->meta.title, strlen(ctx->meta.title));
+	strbuf_puts(&sb, "</title>\n");
+	strbuf_puts(&sb, "  <link rel=\"stylesheet\" type=\"text/css\" href=\"stylesheet.css\" />\n");
+	strbuf_puts(&sb, "  <style type=\"text/css\">section.titlepage{margin-top:18%;text-align:center;}section.titlepage h1{font-size:2.2em;margin-bottom:0.6em;}section.titlepage p{margin:0.35em 0;text-align:center;}section.titlepage .description{font-style:italic;margin:1em 2em;}</style>\n");
+	strbuf_puts(&sb, "</head>\n<body");
+	if (ctx->version == EPUB_VERSION_3)
+		strbuf_puts(&sb, " epub:type=\"frontmatter\"");
+	strbuf_puts(&sb, ">\n  <section class=\"titlepage\"");
+	if (ctx->version == EPUB_VERSION_3)
+		strbuf_puts(&sb, " epub:type=\"titlepage\"");
+	strbuf_puts(&sb, ">\n    <h1>");
+	strbuf_xml_escape(&sb, ctx->meta.title, strlen(ctx->meta.title));
+	strbuf_puts(&sb, "</h1>\n");
+	titlepage_emit_line(&sb, "description", ctx->meta.description);
+	if (ctx->titlepage_author)
+		titlepage_emit_line(&sb, "author", ctx->meta.author);
+	titlepage_emit_line(&sb, "publisher", ctx->meta.publisher);
+	if (ctx->titlepage_date)
+		titlepage_emit_line(&sb, "date", ctx->meta.date);
+	titlepage_emit_line(&sb, "rights", ctx->meta.rights);
+	strbuf_puts(&sb, "  </section>\n</body>\n</html>\n");
+	return sb.data;
+}
+
 static char *build_package_opf(const EpubBookContext *ctx)
 {
 	EpubStrBuf sb;
@@ -1839,6 +1942,9 @@ static char *build_package_opf(const EpubBookContext *ctx)
 		if (cover_img) {
 			strbuf_puts(&sb, "    <item id=\"cover\" href=\"cover.xhtml\" media-type=\"application/xhtml+xml\" />\n");
 		}
+		if (ctx->has_title_page) {
+			strbuf_puts(&sb, "    <item id=\"titlepage\" href=\"titlepage.xhtml\" media-type=\"application/xhtml+xml\" />\n");
+		}
 
 		for (size_t i = 0; i < ctx->chapter_count; ++i) {
 			strbuf_printf(&sb, "    <item id=\"%s\" href=\"%s\" media-type=\"application/xhtml+xml\" />\n",
@@ -1854,6 +1960,9 @@ static char *build_package_opf(const EpubBookContext *ctx)
 		strbuf_puts(&sb, "  <spine toc=\"ncx\">\n");
 		if (cover_img) {
 			strbuf_puts(&sb, "    <itemref idref=\"cover\" />\n");
+		}
+		if (ctx->has_title_page) {
+			strbuf_puts(&sb, "    <itemref idref=\"titlepage\" />\n");
 		}
 		for (size_t i = 0; i < ctx->chapter_count; ++i) {
 			strbuf_printf(&sb, "    <itemref idref=\"%s\" />\n", ctx->chapters[i].id);
@@ -1908,6 +2017,9 @@ static char *build_package_opf(const EpubBookContext *ctx)
 		if (cover_img) {
 			strbuf_puts(&sb, "    <item id=\"cover\" href=\"cover.xhtml\" media-type=\"application/xhtml+xml\" />\n");
 		}
+		if (ctx->has_title_page) {
+			strbuf_puts(&sb, "    <item id=\"titlepage\" href=\"titlepage.xhtml\" media-type=\"application/xhtml+xml\" />\n");
+		}
 		for (size_t i = 0; i < ctx->chapter_count; ++i) {
 			strbuf_printf(&sb, "    <item id=\"%s\" href=\"%s\" media-type=\"application/xhtml+xml\" />\n",
 						  ctx->chapters[i].id, ctx->chapters[i].filename);
@@ -1922,6 +2034,9 @@ static char *build_package_opf(const EpubBookContext *ctx)
 		if (cover_img) {
 			strbuf_puts(&sb, "    <itemref idref=\"cover\" />\n");
 		}
+		if (ctx->has_title_page) {
+			strbuf_puts(&sb, "    <itemref idref=\"titlepage\" />\n");
+		}
 		for (size_t i = 0; i < ctx->chapter_count; ++i) {
 			strbuf_printf(&sb, "    <itemref idref=\"%s\" />\n", ctx->chapters[i].id);
 		}
@@ -1930,6 +2045,9 @@ static char *build_package_opf(const EpubBookContext *ctx)
 		strbuf_puts(&sb, "  <guide>\n");
 		if (cover_img) {
 			strbuf_puts(&sb, "    <reference type=\"cover\" title=\"Cover\" href=\"cover.xhtml\" />\n");
+		}
+		if (ctx->has_title_page) {
+			strbuf_puts(&sb, "    <reference type=\"title-page\" title=\"Title Page\" href=\"titlepage.xhtml\" />\n");
 		}
 		if (ctx->chapter_count > 0) {
 			strbuf_printf(&sb, "    <reference type=\"text\" title=\"Start\" href=\"%s\" />\n", ctx->chapters[0].filename);
@@ -1961,6 +2079,10 @@ static const char *get_default_epub_css(void)
 		   "  margin-bottom: 0.5em;\n"
 		   "}\n"
 		   "h1 { font-size: 1.85em; margin-top: 0.5em; }\n"
+		   "section.titlepage { margin-top: 18%; text-align: center; }\n"
+		   "section.titlepage h1 { font-size: 2.2em; margin-bottom: 0.6em; }\n"
+		   "section.titlepage p { margin: 0.35em 0; text-align: center; }\n"
+		   "section.titlepage .description { font-style: italic; margin: 1em 2em; }\n"
 		   "h2 { font-size: 1.45em; }\n"
 		   "h3 { font-size: 1.2em; }\n"
 		   "p { margin: 0 0 0.85em 0; }\n"
@@ -2117,6 +2239,9 @@ bool export_builtin_epub(const ExportDocList *docs, const char *out_path,
 	EpubMetadata yaml_meta;
 	memset(&yaml_meta, 0, sizeof(yaml_meta));
 	bool has_yaml = epub_parse_front_matter(docs->nodes[0].buf, &yaml_meta, &body_start);
+	ctx->has_title_page = has_yaml;
+	ctx->titlepage_author = (has_yaml && yaml_meta.author[0]) || opts.meta.author[0];
+	ctx->titlepage_date = (has_yaml && yaml_meta.date[0]) || opts.meta.date[0];
 
 	/* Merge metadata: CLI/user_opts override YAML front matter */
 	ctx->meta = has_yaml ? yaml_meta : opts.meta;
@@ -2196,6 +2321,7 @@ bool export_builtin_epub(const ExportDocList *docs, const char *out_path,
 	for (size_t d = 0; d < docs->count; ++d) {
 		process_doc_lines(ctx, docs, d, ctx->doc_start_line[d], opts.split_h1);
 	}
+	ensure_first_chapter_heading(ctx);
 
 	if (ctx->chapter_count == 0) {
 		set_str(err_msg, err_cap, "Document contains no content to export");
@@ -2231,6 +2357,7 @@ bool export_builtin_epub(const ExportDocList *docs, const char *out_path,
 
 	const EpubBundledImage *cover_img = find_cover_image(ctx);
 	char *cover_html = cover_img ? build_cover_xhtml(ctx, cover_img) : NULL;
+	char *title_html = ctx->has_title_page ? build_titlepage_xhtml(ctx) : NULL;
 	char *nav_html = (ctx->version == EPUB_VERSION_3) ? build_nav_xhtml(ctx) : NULL;
 	char *toc_ncx = build_toc_ncx(ctx);
 
@@ -2238,9 +2365,11 @@ bool export_builtin_epub(const ExportDocList *docs, const char *out_path,
 	report_progress(&opts, 5, 6, "Building package manifest & metadata (package.opf)");
 
 	char *package_opf = build_package_opf(ctx);
-	if ((ctx->version == EPUB_VERSION_3 && !nav_html) || !toc_ncx || !package_opf) {
+	if ((ctx->version == EPUB_VERSION_3 && !nav_html) || !toc_ncx || !package_opf ||
+	    (ctx->has_title_page && !title_html)) {
 		set_str(err_msg, err_cap, "Out of memory generating EPUB metadata");
 		free(cover_html);
+		free(title_html);
 		free_book_context(ctx, chapter_htmls, nav_html, toc_ncx, package_opf);
 		return false;
 	}
@@ -2263,6 +2392,7 @@ bool export_builtin_epub(const ExportDocList *docs, const char *out_path,
 		zip_error_fini(&ze);
 
 		free(cover_html);
+		free(title_html);
 		free_book_context(ctx, chapter_htmls, nav_html, toc_ncx, package_opf);
 		return false;
 	}
@@ -2339,10 +2469,17 @@ bool export_builtin_epub(const ExportDocList *docs, const char *out_path,
 		}
 	}
 
-	/* 7. Cover Page (if cover image bundled) & Chapters */
+	/* 7. Cover Page (if cover image bundled), Title Page & Chapters */
 	if (cover_html) {
 		if (!zip_add_memory(za, "EPUB/cover.xhtml", cover_html, strlen(cover_html), ZIP_CM_DEFLATE)) {
 			set_str(err_msg, err_cap, "Failed to write cover.xhtml entry to zip");
+			zip_discard(za);
+			goto cleanup_fail;
+		}
+	}
+	if (title_html) {
+		if (!zip_add_memory(za, "EPUB/titlepage.xhtml", title_html, strlen(title_html), ZIP_CM_DEFLATE)) {
+			set_str(err_msg, err_cap, "Failed to write titlepage.xhtml entry to zip");
 			zip_discard(za);
 			goto cleanup_fail;
 		}
@@ -2376,11 +2513,13 @@ bool export_builtin_epub(const ExportDocList *docs, const char *out_path,
 	}
 
 	free(cover_html);
+	free(title_html);
 	free_book_context(ctx, chapter_htmls, nav_html, toc_ncx, package_opf);
 	return true;
 
 cleanup_fail:
 	free(cover_html);
+	free(title_html);
 	free_book_context(ctx, chapter_htmls, nav_html, toc_ncx, package_opf);
 	return false;
 }

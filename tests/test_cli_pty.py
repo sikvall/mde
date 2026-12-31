@@ -68,6 +68,11 @@ def test_cli():
                 ch1 = zf.read("EPUB/ch001.xhtml").decode("utf-8", errors="replace")
                 check('href="ch002.xhtml"' in ch1 and 'href="ch003.xhtml"' in ch1 and 'href="ch004.xhtml"' in ch1,
                       "Book EPUB ch001.xhtml links forward to ch002/ch003/ch004.xhtml")
+                names = zf.namelist()
+                check("EPUB/titlepage.xhtml" in names, "Book EPUB includes a YAML title page")
+                titlepage = zf.read("EPUB/titlepage.xhtml").decode("utf-8", errors="replace")
+                check("The Reluctant Antenna" in titlepage,
+                      "Book EPUB title page uses the YAML document title")
 
         math_md = os.path.join(tmpdir, "math.md")
         math_epub = os.path.join(tmpdir, "math.epub")

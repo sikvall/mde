@@ -332,15 +332,20 @@ document's YAML front matter at the top of the buffer.
 Input documents are automatically split into distinct chapters at each top-level
 H1 heading (\fB#\fR) and at linked file boundaries. A multi-level table of contents
 and EPUB 3 semantic landmark navigation (\fB<nav epub:type="landmarks">\fR for
-cover, table of contents, and start of body content) are automatically generated
-for EPUB 3 (\fIEPUB/nav.xhtml\fR) alongside EPUB 2 (\fIEPUB/toc.ncx\fR). Leading
-UTF-8 Byte Order Marks (\fB0xEF 0xBB 0xBF\fR) are stripped automatically on load
-so YAML front matter and headings from Windows editors parse reliably.
+cover, title page, table of contents, and start of body content) are automatically
+generated for EPUB 3 (\fIEPUB/nav.xhtml\fR) alongside EPUB 2 (\fIEPUB/toc.ncx\fR).
+When the Markdown body has no H1 heading, the document title is used as the
+first section heading. Leading UTF-8 Byte Order Marks (\fB0xEF 0xBB 0xBF\fR) are
+stripped automatically on load so YAML front matter and headings from Windows
+editors parse reliably.
 .SS Asset Bundling, Cover Page & OCF Standards
 Referenced local images (\fI![alt](images/pic.png)\fR) are automatically copied and
 bundled into the archive's \fIEPUB/images/\fR directory with matching MIME types
 declared in \fIEPUB/package.opf\fR. When a cover image is specified, an explicit
 \fIEPUB/cover.xhtml\fR cover page is generated and placed first in the spine.
+When YAML front matter is present, \fIEPUB/titlepage.xhtml\fR is generated from
+the document title, author, publisher, date, rights, and description, and placed
+after the cover in the spine.
 LaTeX math (\fI$...$\fR, \fI$$...$$\fR, \fI\\(...\\)\fR, \fI\\[...\\]\fR) is rendered
 to PNG pictures with \fBlatex\fR(1) and \fBdvipng\fR(1) and embedded in the EPUB
 instead of printing the math source. Currency amounts such as \fI$5\fR remain

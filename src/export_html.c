@@ -255,6 +255,51 @@ static void html_close_block(FILE *f, HtmlBlockCtx *ctx)
 	ctx->blk = HTML_BLK_NONE;
 }
 
+/** @brief Return true when the document body contains at least one H1 heading. */
+static bool html_doc_has_h1(const Buffer *buf, size_t body_start)
+{
+	if (!buf) return false;
+	bool in_code = false;
+	char lang[32] = {0};
+	size_t nlines = buffer_line_count(buf);
+	for (size_t r = body_start; r < nlines; ++r) {
+		const char *raw = buffer_line(buf, r);
+		size_t len = buffer_line_len(buf, r);
+		MdParsedLine pl;
+		md_parse_line(raw, len, &in_code, lang, sizeof(lang), &pl);
+		bool is_h1 = (pl.header_level == 1);
+		md_parsed_line_free(&pl);
+		if (is_h1) return true;
+	}
+	return false;
+}
+
+/** @brief Emit one optional title-page metadata line. */
+static void html_emit_title_meta(FILE *f, const char *cls, const char *text)
+{
+	if (!f || !text || !text[0]) return;
+	fprintf(f, "    <p class=\"%s\">", cls);
+	html_escape(f, text, strlen(text));
+	fputs("</p>\n", f);
+}
+
+/** @brief Write a publication title page from YAML front-matter fields. */
+static void html_emit_title_page(FILE *f, const EpubMetadata *meta, const char *title)
+{
+	if (!f || !title) return;
+	fputs("<section class=\"titlepage\">\n  <h1>", f);
+	html_escape(f, title, strlen(title));
+	fputs("</h1>\n", f);
+	if (meta) {
+		html_emit_title_meta(f, "description", meta->description);
+		html_emit_title_meta(f, "author", meta->author);
+		html_emit_title_meta(f, "publisher", meta->publisher);
+		html_emit_title_meta(f, "date", meta->date);
+		html_emit_title_meta(f, "rights", meta->rights);
+	}
+	fputs("</section>\n", f);
+}
+
 /** @brief Render a single document node's body lines as HTML5 markup. */
 static void export_builtin_html_body(FILE *f, const ExportDocList *docs, size_t doc_idx)
 {
@@ -569,8 +614,8 @@ bool export_builtin_html(const ExportDocList *docs, const char *out_path,
 
 	EpubMetadata root_meta;
 	memset(&root_meta, 0, sizeof(root_meta));
-	size_t dummy_start = 0;
-	(void)epub_parse_front_matter(docs->nodes[0].buf, &root_meta, &dummy_start);
+	size_t root_body_start = 0;
+	bool has_yaml = epub_parse_front_matter(docs->nodes[0].buf, &root_meta, &root_body_start);
 	const char *page_title = root_meta.title[0] ? root_meta.title : docs->nodes[0].title;
 
 	fputs("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n", f);
@@ -597,6 +642,10 @@ bool export_builtin_html(const ExportDocList *docs, const char *out_path,
 		  "    th { background: #f4f4f6; }\n"
 		  "    ul.task-list { list-style: none; padding-left: 1.2rem; }\n"
 		  "    hr.mde-doc-divider { border: none; border-top: 2px solid #d0d7de; margin: 2.5rem 0; }\n"
+		  "    section.titlepage { margin: 3rem 0 2.5rem; text-align: center; }\n"
+		  "    section.titlepage h1 { font-size: 2.2rem; margin-bottom: 0.6rem; }\n"
+		  "    section.titlepage p { margin: 0.35rem 0; }\n"
+		  "    section.titlepage .description { font-style: italic; margin: 1rem 1.5rem; }\n"
 		  "  </style>\n", f);
 	const char *custom_css = export_get_html_css();
 	if (custom_css && custom_css[0]) {
@@ -620,10 +669,28 @@ bool export_builtin_html(const ExportDocList *docs, const char *out_path,
 	}
 	fputs("</head>\n<body>\n", f);
 
+	if (has_yaml) {
+		html_emit_title_page(f, &root_meta, page_title);
+	}
+
+	bool root_has_h1 = html_doc_has_h1(docs->nodes[0].buf, root_body_start);
+
 	for (size_t i = 0; i < docs->count; ++i) {
 		if (docs->count > 1) {
 			if (i > 0) fputs("<hr class=\"mde-doc-divider\">\n", f);
 			fprintf(f, "<section id=\"%s\">\n", docs->nodes[i].anchor_id);
+		}
+		if (i == 0 && !root_has_h1 && page_title && page_title[0]) {
+			char slug[128];
+			slugify_heading(page_title, strlen(page_title), slug, sizeof(slug));
+			if (slug[0]) {
+				fputs("<a id=\"", f);
+				html_escape(f, slug, strlen(slug));
+				fputs("\"></a>", f);
+			}
+			fputs("<h1>", f);
+			html_escape(f, page_title, strlen(page_title));
+			fputs("</h1>\n", f);
 		}
 		export_builtin_html_body(f, docs, i);
 		if (docs->count > 1) {

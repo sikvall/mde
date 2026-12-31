@@ -908,6 +908,51 @@ static void test_export_subsystem(void)
 	}
 	remove(html_out);
 
+	/* 1b. HTML title page from YAML, and document title as first section heading */
+	Buffer html_yaml;
+	buffer_init(&html_yaml);
+	const char *html_yaml_md =
+		"---\n"
+		"title: \"YAML Only Title\"\n"
+		"author: Ada Lovelace\n"
+		"publisher: Analytical Press\n"
+		"date: 2026-12-31\n"
+		"description: A short note.\n"
+		"---\n"
+		"Just a paragraph without a heading.\n";
+	const char *hp = html_yaml_md;
+	size_t hr = 0;
+	while (*hp) {
+		const char *nl = strchr(hp, '\n');
+		size_t llen = nl ? (size_t)(nl - hp) : strlen(hp);
+		if (hr > 0) buffer_split_line(&html_yaml, hr - 1, buffer_line_len(&html_yaml, hr - 1), 0);
+		buffer_replace_line(&html_yaml, hr, hp, llen, 0);
+		hr++;
+		if (!nl) break;
+		hp = nl + 1;
+	}
+	const char *html_yaml_out = "/tmp/test_mde_export_yaml.html";
+	ok = export_document(&html_yaml, EXPORT_HTML, html_yaml_out, EXPORT_ENGINE_BUILTIN,
+			     used, sizeof(used), err, sizeof(err));
+	TEST_ASSERT(ok, "HTML export of YAML-only document succeeded");
+	char *html_yaml_txt = read_entire_file(html_yaml_out);
+	TEST_ASSERT(html_yaml_txt != NULL, "Read YAML HTML export");
+	if (html_yaml_txt) {
+		TEST_ASSERT(strstr(html_yaml_txt, "<section class=\"titlepage\">") != NULL,
+			    "HTML YAML export includes a title page");
+		TEST_ASSERT(strstr(html_yaml_txt, "<h1>YAML Only Title</h1>") != NULL,
+			    "HTML YAML export uses the document title as a heading");
+		TEST_ASSERT(strstr(html_yaml_txt, "Ada Lovelace") != NULL,
+			    "HTML title page includes the YAML author");
+		TEST_ASSERT(strstr(html_yaml_txt, "Just a paragraph without a heading.") != NULL,
+			    "HTML YAML export keeps the body paragraph");
+		TEST_ASSERT(strstr(html_yaml_txt, "title:") == NULL,
+			    "HTML YAML export strips front matter from the body");
+		free(html_yaml_txt);
+	}
+	remove(html_yaml_out);
+	buffer_free(&html_yaml);
+
 	/* 2. Built-in XML export */
 	const char *xml_out = "/tmp/test_mde_export.xml";
 	ok = export_document(&buf, EXPORT_XML, xml_out, EXPORT_ENGINE_BUILTIN,
@@ -2449,7 +2494,26 @@ static void test_epub_system(void)
 		if (nav) {
 			TEST_ASSERT(strstr(nav, "<nav epub:type=\"toc\"") != NULL, "nav.xhtml contains epub:type='toc'");
 			TEST_ASSERT(strstr(nav, "Chapter 1: Introduction") != NULL, "nav.xhtml contains chapter heading in TOC");
+			TEST_ASSERT(strstr(nav, "titlepage.xhtml") != NULL, "nav.xhtml TOC includes the YAML title page");
+			TEST_ASSERT(strstr(nav, "epub:type=\"titlepage\"") != NULL, "nav.xhtml landmarks include the title page");
 			free(nav);
+		}
+
+		char *opf_spine = zip_test_read_entry(za, "EPUB/package.opf", NULL);
+		TEST_ASSERT(opf_spine != NULL && strstr(opf_spine, "href=\"titlepage.xhtml\"") != NULL,
+			    "OPF manifest includes titlepage.xhtml");
+		free(opf_spine);
+
+		char *titlepage = zip_test_read_entry(za, "EPUB/titlepage.xhtml", NULL);
+		TEST_ASSERT(titlepage != NULL, "EPUB/titlepage.xhtml exists when YAML front matter is present");
+		if (titlepage) {
+			TEST_ASSERT(strstr(titlepage, "<h1>The Great Book</h1>") != NULL,
+				    "Title page uses the YAML document title");
+			TEST_ASSERT(strstr(titlepage, "Jane Austen") != NULL,
+				    "Title page includes the YAML author");
+			TEST_ASSERT(strstr(titlepage, "Classic Press") != NULL,
+				    "Title page includes the YAML publisher");
+			free(titlepage);
 		}
 
 		/* ch001.xhtml */
@@ -2635,6 +2699,54 @@ static void test_epub_system(void)
 		remove(cli_epub_path);
 		remove(cli_md_path);
 	}
+
+	/* 6b. YAML-only document uses the document title as the first section heading */
+	Buffer yaml_only;
+	buffer_init(&yaml_only);
+	const char *yaml_only_md =
+		"---\n"
+		"title: \"YAML Only Title\"\n"
+		"author: Ada Lovelace\n"
+		"---\n"
+		"Just a paragraph without a heading.\n";
+	p = yaml_only_md;
+	while (*p) {
+		const char *nl = strchr(p, '\n');
+		size_t len = nl ? (size_t)(nl - p) : strlen(p);
+		char line_buf[512];
+		if (len >= sizeof(line_buf)) len = sizeof(line_buf) - 1;
+		memcpy(line_buf, p, len);
+		line_buf[len] = '\0';
+		test_buf_add_line(&yaml_only, line_buf);
+		p = nl ? nl + 1 : p + len;
+	}
+	const char *yaml_only_epub = "/tmp/test_yaml_only.epub";
+	ok = epub_convert_buffer(&yaml_only, yaml_only_epub, NULL, err, sizeof(err));
+	TEST_ASSERT(ok, "EPUB conversion succeeds for a YAML-only document without H1");
+	za = zip_open(yaml_only_epub, ZIP_RDONLY, &errcode);
+	TEST_ASSERT(za != NULL, "YAML-only EPUB is a valid zip archive");
+	if (za) {
+		char *ych = zip_test_read_entry(za, "EPUB/ch001.xhtml", NULL);
+		TEST_ASSERT(ych != NULL, "YAML-only EPUB contains ch001.xhtml");
+		if (ych) {
+			TEST_ASSERT(strstr(ych, "<title>YAML Only Title</title>") != NULL,
+				    "YAML-only first chapter title uses the document title");
+			TEST_ASSERT(strstr(ych, "<h1>YAML Only Title</h1>") != NULL,
+				    "YAML-only first section heading uses the document title");
+			free(ych);
+		}
+		char *ytp = zip_test_read_entry(za, "EPUB/titlepage.xhtml", NULL);
+		TEST_ASSERT(ytp != NULL && strstr(ytp, "<h1>YAML Only Title</h1>") != NULL,
+			    "YAML-only EPUB includes a title page for the document title");
+		free(ytp);
+		char *ynav = zip_test_read_entry(za, "EPUB/nav.xhtml", NULL);
+		TEST_ASSERT(ynav != NULL && strstr(ynav, "YAML Only Title") != NULL,
+			    "YAML-only EPUB TOC uses the document title");
+		free(ynav);
+		zip_close(za);
+	}
+	remove(yaml_only_epub);
+	buffer_free(&yaml_only);
 
 	/* 7. Interactive Metadata editing & front-matter synchronization */
 	Editor ed_meta;

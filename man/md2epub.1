@@ -123,8 +123,11 @@ Relative or absolute path to cover image.
 Relative or absolute path to custom stylesheet.
 .RE
 .PP
-Front-matter blocks are cleanly stripped from the generated chapter bodies. CLI flags
-always take precedence over YAML front-matter values.
+Front-matter blocks are cleanly stripped from the generated chapter bodies. When
+YAML front matter is present, \fBmd2epub\fR writes \fIEPUB/titlepage.xhtml\fR from
+the publication metadata and lists that page in the table of contents. If the
+Markdown body has no H1 heading, the document title is used as the first section
+heading. CLI flags always take precedence over YAML front-matter values.
 .SH EXAMPLES
 .TP
 Convert a single Markdown file to an EPUB 3 e-book:

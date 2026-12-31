@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Added HTML and EPUB title pages generated from YAML front matter (`EPUB/titlepage.xhtml`, TOC and landmark entries, and EPUB 2 guide metadata), and used the document title as the first section heading on export when the Markdown body has no H1.
 
 ## 0.3.2 - 2026-12-31
 - Added LaTeX math rendering for EPUB export: inline `$...$` / `\(...\)` and display `$$...$$` / `\[...\]` are compiled to PNG images with `latex` and `dvipng`, bundled under `EPUB/images/`, and inserted as `<img>` elements instead of printing the math source. Currency amounts such as `$5` remain plain text. If `latex` or `dvipng` is unavailable, export warns and continues with the original math codes.

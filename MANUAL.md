@@ -373,9 +373,9 @@ converters (zero external dependencies) or optional `pandoc`:
 
 | Key | Format | Highlights |
 | :---: | :--- | :--- |
-| `1` | **HTML5** (`.html`) | Clean standalone page; custom `--css` / `export_css`; bundles linked `.md` files |
+| `1` | **HTML5** (`.html`) | Clean standalone page; YAML title page; custom `--css` / `export_css`; bundles linked `.md` files |
 | `2` | **XML** (`.xml`) | Structured DocBook 5 XML with linked sections |
-| `3` | **EPUB** (`.epub`) | Native OCF EPUB 2/3 via `libzip`, TOC, `landmarks`, images, `cover.xhtml`; LaTeX math rendered to PNG |
+| `3` | **EPUB** (`.epub`) | Native OCF EPUB 2/3 via `libzip`, TOC, `landmarks`, images, `cover.xhtml`, YAML `titlepage.xhtml`; LaTeX math rendered to PNG |
 | `4` | **LaTeX** (`.tex`) | Unified LaTeX document combining linked chapters |
 | `5` | **Man** (`.1`–`.9`) | UNIX/Linux `man(7)` roff with `tbl` tables (`man -l out.1`) |
 | `6` | **PDF** (`.pdf`) | Direct PDF export via optional `pandoc` (`xelatex`, `pdflatex`, `weasyprint`) |
