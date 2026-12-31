@@ -1,3 +1,11 @@
+mde (0.3.3-1) unstable; urgency=medium
+
+  * Release 0.3.3: HTML and EPUB title pages from YAML front matter,
+    and document title as the first section heading when the Markdown
+    body has no H1.
+
+ -- Täpp Anders Sikvall <anders@sikvall.se>  Thu, 31 Dec 2026 16:48:00 +0100
+
 mde (0.3.2-1) unstable; urgency=medium
 
   * Release 0.3.2: EPUB LaTeX math PNG rendering, missing-toolchain warning

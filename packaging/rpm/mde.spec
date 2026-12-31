@@ -1,5 +1,5 @@
 Name:           mde
-Version:        0.3.2
+Version:        0.3.3
 Release:        1%{?dist}
 Summary:        Full-screen text-mode Markdown editor with native EPUB exporter
 
@@ -43,6 +43,9 @@ rm -rf %{buildroot}%{_datadir}/doc/%{name} %{buildroot}%{_datadir}/doc/packages/
 %{_mandir}/man1/md2epub.1*
 
 %changelog
+* Thu Dec 31 2026 Täpp Anders Sikvall <anders@sikvall.se> - 0.3.3-1
+- Release 0.3.3: HTML and EPUB title pages from YAML front matter, and document title as the first section heading when the Markdown body has no H1
+
 * Thu Dec 31 2026 Täpp Anders Sikvall <anders@sikvall.se> - 0.3.2-1
 - Release 0.3.2: EPUB LaTeX math PNG rendering, missing-toolchain warning fallback, keybinding reassignment, colon indentation, definition lists, and background file reload
 

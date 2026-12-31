@@ -10,7 +10,7 @@ description: "A hands-on, pedagogic manual for mde — the full-screen C11 Markd
 
 # mde User Manual & Interactive Guide
 
-Welcome to **mde** (`v0.3.2`) — a fast, full-screen terminal Markdown
+Welcome to **mde** (`v0.3.3`) — a fast, full-screen terminal Markdown
 editor written in pure C11 and `ncursesw`.
 
 > **Tip: Open this manual inside `mde`!**

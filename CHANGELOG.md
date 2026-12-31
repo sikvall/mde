@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.3.3 - 2026-12-31
 - Added HTML and EPUB title pages generated from YAML front matter (`EPUB/titlepage.xhtml`, TOC and landmark entries, and EPUB 2 guide metadata), and used the document title as the first section heading on export when the Markdown body has no H1.
 
 ## 0.3.2 - 2026-12-31
